@@ -7,8 +7,18 @@ resource "aws_sns_topic" "alerts" {
 
 data "aws_iam_policy_document" "alerts" {
   statement {
-    sid       = "AllowAccountOwner"
-    actions   = ["sns:*"]
+    sid = "AllowAccountOwner"
+    # SNS topic policies reject "sns:*"; this is the AWS default topic policy's list.
+    actions = [
+      "sns:GetTopicAttributes",
+      "sns:SetTopicAttributes",
+      "sns:AddPermission",
+      "sns:RemovePermission",
+      "sns:DeleteTopic",
+      "sns:Subscribe",
+      "sns:ListSubscriptionsByTopic",
+      "sns:Publish",
+    ]
     resources = [aws_sns_topic.alerts.arn]
 
     principals {
