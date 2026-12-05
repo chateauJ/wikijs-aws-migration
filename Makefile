@@ -1,0 +1,127 @@
+# wikijs-aws-migration — session lifecycle.
+# Persistent: infra/bootstrap (local state) and infra/foundation. `make down` never touches them.
+# Per session: infra/legacy and infra/target/* (destroyed by `make down`).
+
+SHELL  := /bin/bash
+TF     ?= terraform
+REGION ?= us-west-2
+DOMAIN ?= chaujason.dev
+
+BOOTSTRAP  := infra/bootstrap
+FOUNDATION := infra/foundation
+BACKEND    := $(CURDIR)/backend.hcl
+
+# `make down` order: target layers in reverse dependency order, then legacy.
+DOWN_STACKS ?= infra/target/dms infra/target/edge infra/target/compute infra/target/data infra/target/network infra/legacy
+
+# The account-wide $50 alert lives outside Terraform (see README).
+ACCOUNT_BUDGET ?= My Monthly Cost Budget
+
+# Every directory holding a Terraform root, for validate/cost.
+TF_STACKS = $(BOOTSTRAP) $(FOUNDATION) $(patsubst %/,%,$(sort $(dir $(wildcard infra/legacy/*.tf infra/target/*/*.tf))))
+
+.PHONY: help bootstrap backend check-account-budget foundation-plan foundation-up down \
+        fmt validate test cost legacy-up target-up seed mirror-image \
+        migrate-start migrate-status migrate-stop cutover rollback
+
+help:
+	@echo "Persistent:  bootstrap foundation-plan foundation-up"
+	@echo "Per session: legacy-up target-up down"
+	@echo "Data:        seed mirror-image migrate-start migrate-status migrate-stop"
+	@echo "Cutover:     cutover rollback"
+	@echo "Checks:      fmt validate test cost"
+
+## --- Persistent stacks -------------------------------------------------------
+
+# Creates the remote-state bucket once (local state; terraform prompts before applying).
+bootstrap:
+	@if $(TF) -chdir=$(BOOTSTRAP) output -raw state_bucket >/dev/null 2>&1; then \
+	  echo "bootstrap: state bucket already exists"; \
+	else \
+	  $(TF) -chdir=$(BOOTSTRAP) init -input=false && $(TF) -chdir=$(BOOTSTRAP) apply; \
+	fi
+
+# Shared partial backend config (bucket + region); each stack sets its own key.
+backend: bootstrap
+	@printf 'bucket = "%s"\nregion = "%s"\n' \
+	  "$$($(TF) -chdir=$(BOOTSTRAP) output -raw state_bucket)" "$(REGION)" > $(BACKEND)
+	@echo "wrote $(BACKEND)"
+
+check-account-budget:
+	@account=$$(aws sts get-caller-identity --query Account --output text) && \
+	aws budgets describe-budget --account-id "$$account" --budget-name "$(ACCOUNT_BUDGET)" >/dev/null 2>&1 || \
+	  { echo "ERROR: account budget '$(ACCOUNT_BUDGET)' not found. Recreate the \$$50 alert before deploying." >&2; exit 1; }
+	@echo "account budget '$(ACCOUNT_BUDGET)' present"
+
+foundation-plan: backend check-account-budget
+	@zone=$$(aws route53 list-hosted-zones-by-name --dns-name "$(DOMAIN)" --max-items 1 \
+	  --query "HostedZones[?Name=='$(DOMAIN).'].Id | [0]" --output text); \
+	if [ -z "$$zone" ] || [ "$$zone" = "None" ]; then \
+	  echo "ERROR: no hosted zone for $(DOMAIN); register the domain first." >&2; exit 1; \
+	fi; \
+	export TF_VAR_hosted_zone_id=$${zone#/hostedzone/}; \
+	$(TF) -chdir=$(FOUNDATION) init -input=false -backend-config=$(BACKEND) && \
+	$(TF) -chdir=$(FOUNDATION) plan -input=false -out=foundation.tfplan
+
+foundation-up: foundation-plan
+	@if [ "$(AUTO_APPROVE)" != "1" ]; then \
+	  read -r -p "Apply this foundation plan? [y/N] " ans; [ "$$ans" = "y" ] || { echo "aborted"; exit 1; }; \
+	fi
+	$(TF) -chdir=$(FOUNDATION) apply -input=false foundation.tfplan
+	@rm -f $(FOUNDATION)/foundation.tfplan
+
+## --- Per-session teardown ----------------------------------------------------
+
+down:
+	@for s in $(DOWN_STACKS); do \
+	  case "$$s" in *foundation*|*bootstrap*) \
+	    echo "ERROR: refusing to destroy persistent stack '$$s'" >&2; exit 1;; esac; \
+	done
+	@destroyed=0; \
+	for s in $(DOWN_STACKS); do \
+	  ls "$$s"/*.tf >/dev/null 2>&1 || continue; \
+	  $(TF) -chdir="$$s" init -input=false -backend-config=$(BACKEND) >/dev/null || exit 1; \
+	  if [ -z "$$($(TF) -chdir="$$s" state list 2>/dev/null)" ]; then \
+	    echo "down: $$s has no resources, skipping"; continue; \
+	  fi; \
+	  echo "down: destroying $$s"; \
+	  $(TF) -chdir="$$s" destroy -input=false -auto-approve || exit 1; \
+	  destroyed=$$((destroyed + 1)); \
+	done; \
+	if [ $$destroyed -eq 0 ]; then echo "down: nothing to destroy (foundation is persistent and untouched)"; \
+	else echo "down: destroyed $$destroyed stack(s); foundation untouched"; fi
+
+## --- Checks ------------------------------------------------------------------
+
+fmt:
+	$(TF) fmt -recursive -check infra
+
+validate:
+	@for s in $(TF_STACKS); do \
+	  echo "validate: $$s"; \
+	  $(TF) -chdir="$$s" init -input=false -backend=false >/dev/null && $(TF) -chdir="$$s" validate || exit 1; \
+	done
+
+test:
+	$(TF) -chdir=$(FOUNDATION) init -input=false -backend=false >/dev/null
+	$(TF) -chdir=$(FOUNDATION) test
+	./tests/make_down_test.sh
+
+# Optional: needs infracost and INFRACOST_API_KEY.
+cost:
+	@if ! command -v infracost >/dev/null || [ -z "$$INFRACOST_API_KEY" ]; then \
+	  echo "cost: skipped (install infracost and set INFRACOST_API_KEY)"; exit 0; \
+	fi; \
+	for s in $(TF_STACKS); do echo "== $$s"; infracost breakdown --path "$$s" || exit 1; done
+
+## --- Later issues (stubs) ----------------------------------------------------
+
+legacy-up:      ; @echo "legacy-up: not implemented yet (#3)" >&2; exit 1
+target-up:      ; @echo "target-up: not implemented yet (#5-#8)" >&2; exit 1
+seed:           ; @echo "seed: not implemented yet (#4)" >&2; exit 1
+mirror-image:   ; @echo "mirror-image: not implemented yet (#7)" >&2; exit 1
+migrate-start:  ; @echo "migrate-start: not implemented yet (#9)" >&2; exit 1
+migrate-status: ; @echo "migrate-status: not implemented yet (#9)" >&2; exit 1
+migrate-stop:   ; @echo "migrate-stop: not implemented yet (#9)" >&2; exit 1
+cutover:        ; @echo "cutover: not implemented yet (#10)" >&2; exit 1
+rollback:       ; @echo "rollback: not implemented yet (#10)" >&2; exit 1

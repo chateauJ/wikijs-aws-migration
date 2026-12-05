@@ -12,3 +12,7 @@ override.tf.json
 *_override.tf.json
 .terraformrc
 terraform.rc
+
+# Generated / local-only
+backend.hcl
+*.tfplan

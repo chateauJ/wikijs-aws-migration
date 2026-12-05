@@ -2,7 +2,7 @@
 Purpose: Replatform TechHealth Inc.'s (fictional) self-hosted Wiki.js from one EC2 host (docker-compose) to ECS Fargate + RDS PostgreSQL on AWS, with under 5 minutes of cutover downtime.
 Owner/designer: Jason Chau. Implement the ADRs in docs/adr; don't change architecture without asking.
 Stack: Terraform, AWS (us-west-2, 2 AZs), ECS Fargate + ECR, ALB, RDS PostgreSQL, DMS (full load + CDC), CloudFront + WAF, Secrets Manager, SSM Session Manager, CloudWatch, AWS Backup, Wiki.js, Docker.
-Commands: build `<tbd>` · test `<tbd>` · lint `terraform fmt -check && terraform validate` · deploy `<tbd>` · destroy `<tbd>`
+Commands: test `make test` · lint `make fmt validate` · deploy `make foundation-up` (persistent, once), then per session `make legacy-up target-up` · destroy `make down` (legacy + target only, never foundation) · cost `make cost`
 Conventions: conventional commits; tests for all new logic.
 Progress: see docs/journey.md. When I say "wrap up," or before a session ends, run /handoff.
 
