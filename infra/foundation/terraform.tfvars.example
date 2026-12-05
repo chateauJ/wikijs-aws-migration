@@ -1,0 +1,3 @@
+# Copy to terraform.tfvars (gitignored) and fill in.
+# hosted_zone_id is looked up by the Makefile; set it here only to override.
+alert_email = "you@example.com"
