@@ -13,7 +13,7 @@ TechHealth Inc. is a healthcare technology provider (fictional). Its staff use a
 | R1 | Version-controlled infrastructure | All resources in Terraform; changes go through pull requests |
 | R2 | Auditability | CloudTrail for API activity; Git history for infrastructure changes |
 | R3 | Network security | No public compute or DB; only the ALB and CloudFront are internet-facing; WAF |
-| R4 | Reproducible environments | `make up` / `make down` rebuild the full environment from code and a snapshot |
+| R4 | Reproducible environments | Rebuild from code + seed loader + DMS run (no snapshot): `make down` and the up targets recreate the environment |
 | R5 | Cutover downtime under 5 minutes | Timed cutover rehearsal on video: `[MEASURE: actual downtime]` |
 | R6 | Low run cost | Nightly teardown; VPC endpoint spend ≤ $5/month |
 
