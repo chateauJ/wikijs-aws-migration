@@ -1,35 +1,39 @@
 # ADR-001: Target architecture for the Wiki.js migration
 
-**Status:** Proposed · **Date:** 2026-12-05 · **Decider:** Jason Chau · **Related:** 7R assessment
+**Status:** Accepted · **Date:** 2026-12-05 · **Decider:** Jason Chau · **Related:** [7R assessment](../assessment/7r-assessment.md), [ADR-002](002-cutover.md), [backlog](../backlog/w1-issues.md)
 
 ## Context
-TechHealth's knowledge base (see `docs/assessment/7r.md`) is being replatformed from a single EC2 host to managed AWS services. Requirements: IaC, auditability, network security, reproducible environments, under 5 minutes of cutover downtime, and a low budget with nightly teardown. No PHI is stored, but the design follows HIPAA-eligible patterns.
+TechHealth's knowledge base (see [`docs/assessment/7r-assessment.md`](../assessment/7r-assessment.md)) is being replatformed from a single EC2 host to managed AWS services. Requirements: IaC, auditability, network security, reproducible environments, under 5 minutes of cutover downtime, and a low budget with per-session teardown. No PHI is stored, but the design follows HIPAA-eligible patterns.
 
 ## Decision
-**Region:** us-west-2 (Oregon) · **AZs:** 2 · **IaC:** Terraform
+**Region:** us-west-2 (Oregon) · **AZs:** 2 · **IaC:** Terraform · **Domain:** `chaujason.dev`, registered in Route 53 (one-time annual cost, outside the monthly cap)
 
 | Layer | Choice |
 |---|---|
 | Network | New VPC; public subnets (ALB only) and private subnets (Fargate, RDS, DMS) in 2 AZs; **no NAT Gateway** |
-| Private egress | VPC endpoints: interface endpoints for `ecr.api`, `ecr.dkr`, `logs` and `secretsmanager`; a gateway endpoint for S3 (free) |
+| Private egress | VPC endpoints: interface endpoints for `ecr.api`, `ecr.dkr`, `logs` and `secretsmanager`; a gateway endpoint for S3 (free). Variable `endpoint_az_count` (1 for dev, 2 for demo) is the main cost lever |
 | Legacy link | Legacy VPC ↔ new VPC peering (stands in for a site-to-site VPN or Direct Connect) |
-| Compute | ECS Fargate service running Wiki.js (pinned image tag in ECR); Service Auto Scaling, target tracking on CPU, min 1 / max 3 |
-| Load balancing | Internet-facing ALB, HTTPS between CloudFront and the ALB |
-| Data | RDS PostgreSQL, **Single-AZ** `db.t4g.micro`, encrypted with KMS, automated backups |
+| Legacy host | EC2 running docker-compose (Wiki.js, Postgres, Caddy). Caddy terminates TLS with Let's Encrypt: the **staging** CA in dev, **production** for the rehearsal and video |
+| Compute | ECS Fargate service running Wiki.js (pinned image tag in ECR); Service Auto Scaling, target tracking on CPU; variable `min_tasks` (1 in dev, 2 for rehearsal/video), max 3 |
+| Load balancing | Internet-facing ALB at origin name `origin-wiki.chaujason.dev` (regional ACM cert), HTTPS between CloudFront and the ALB |
+| Data | RDS PostgreSQL, **Single-AZ** `db.t4g.micro`, encrypted with AWS managed keys, automated backups via AWS Backup |
 | Migration | DMS replication instance (smallest size), full load + CDC from legacy Postgres |
-| Edge | CloudFront (default `*.cloudfront.net` domain) + AWS WAF managed rule groups |
+| Edge | `wiki.chaujason.dev` served by CloudFront (ACM cert in us-east-1) + AWS WAF managed rule groups. Cutover per [ADR-002](002-cutover.md): Route 53 weighted records, TTL 60 s, traffic mode A |
 | Secrets | Secrets Manager for DB credentials, injected into the task definition |
+| Encryption | AWS managed keys (`aws/rds`, `aws/s3`, `aws/secretsmanager`, `aws/backup`).¹ |
 | Access | SSM Session Manager only; no SSH keys, no port 22 |
-| Audit/Ops | CloudTrail (management events), CloudWatch logs, alarms and dashboard, AWS Backup plan for RDS |
+| Audit/Ops | CloudTrail (management events) to a locked-down bucket, CloudWatch logs, alarms and dashboard, AWS Backup plan for RDS |
 | Tagging | `project=wikijs-aws-migration`, `env`, `owner` on every resource |
+| Seed data | 25 synthetic pages (clinical SOPs, IT runbooks, HIPAA training policy, onboarding, on-call), loaded by an idempotent loader. No real names, patients or PHI; every page carries a "SYNTHETIC — TechHealth Inc. (fictional)" banner |
+
+¹ A customer-managed KMS key is the production recommendation for a HIPAA-adjacent workload (key-policy control, cross-account snapshot sharing, separation of key admin from key use). It is out of scope here for cost.
 
 **Security groups (chain):** CloudFront prefix list → ALB:443 → Fargate:3000 → RDS:5432. DMS → RDS:5432 and → legacy:5432 over peering. Nothing else is open.
 
-**Cutover mechanism:** *pending ADR-002* (no custom domain; see options there).
-
 ```mermaid
 flowchart LR
-  U[Staff] --> CF[CloudFront + WAF] --> ALB
+  U[Staff] --> R53[Route 53 weighted] --> CF[CloudFront + WAF] --> ALB
+  R53 --> EC2
   subgraph New VPC
     ALB --> ECS[Fargate: Wiki.js]
     ECS --> RDS[(RDS Postgres)]
@@ -37,22 +41,29 @@ flowchart LR
     DMS[DMS] --> RDS
   end
   subgraph Legacy VPC
-    EC2[EC2: docker-compose Wiki.js + Postgres]
+    EC2[EC2: docker-compose Wiki.js + Postgres + Caddy]
   end
   EC2 -- peering --> DMS
 ```
 
-## Lifecycle: nightly teardown
-Two Terraform root modules:
-- `foundation/` (persistent, about $1–2/month): state bucket, ECR repository, CloudTrail and its log bucket, latest RDS snapshot. *[DECISION: whether the KMS key lives here; see Consequences]*
-- `env/` (destroyed nightly): VPCs, endpoints, ALB, ECS, RDS (restored from snapshot), DMS, CloudFront, WAF, legacy EC2.
+## Lifecycle and layout
+Terraform roots, each with its own state:
+- `infra/bootstrap` (local state): the remote-state S3 bucket.
+- `infra/foundation` (persistent, a few dollars a month at most): state bucket, ECR repository, CloudTrail and its locked-down log bucket, the **imported** Route 53 hosted zone (Terraform never creates it), ACM certificates, AWS Backup vault, SNS alerts topic, DMS service roles.
+- `infra/legacy` (destroyed per session): legacy VPC, EC2 host, Elastic IP, `legacy` weighted record.
+- `infra/target/{network,data,compute,edge,dms}` (destroyed per session): VPC, endpoints, RDS, ECS/ALB, CloudFront/WAF, DMS.
+
+`make down` destroys legacy and target only, never foundation.
+
+**No overnight RDS snapshots.** Rebuild = seed loader + DMS run, which doubles as the rehearsal.
 
 ## Consequences
 - ✅ No public compute or DB; every API call is audited; full rebuild from code.
 - ✅ Host and DB patching move to AWS (shared responsibility model; see the assessment).
-- ⚠️ **Single-AZ RDS:** an AZ outage takes the DB down (RTO equals the snapshot restore time). For production, **Multi-AZ** is recommended (it roughly doubles DB cost). That's a deliberate trade-off for a dev/demo environment.
-- ⚠️ **Gotchas of nightly teardown:** Secrets Manager needs `recovery_window_in_days = 0`, or the name collides on rebuild. KMS keys can't be deleted immediately (a 7-day minimum wait), so keep one key in `foundation/` or use AWS-managed keys. RDS final snapshots need unique names.
-- ⚠️ Wiki.js must run without internet egress (spike in Issue 1).
+- ⚠️ **Single-AZ RDS:** an AZ outage takes the DB down, and with no snapshots the recovery path is a rebuild (seed loader + DMS). For production, **Multi-AZ** is recommended (it roughly doubles DB cost). That's a deliberate trade-off for a dev/demo environment.
+- ⚠️ **AWS managed keys:** no key-policy control and no cross-account snapshot sharing (see footnote 1).
+- ⚠️ **Gotchas of per-session teardown:** Secrets Manager needs `recovery_window_in_days = 0`, or the name collides on rebuild. Customer-managed KMS keys can't be deleted immediately (7-day minimum wait), which is another reason to use AWS managed keys. Let's Encrypt production rate limits apply to repeated rebuilds, hence the staging CA in dev.
+- ⚠️ Wiki.js must run without internet egress and with HA mode for more than one task; this is verified by a spike in Issue #7.
 
 ## Estimated cost (approximate; verify in the AWS Pricing Calculator)
 | Item | ≈ $/hour while up |
@@ -66,9 +77,10 @@ Two Terraform root modules:
 | WAF (prorated ACL + rules) | 0.01 |
 | **Total** | **≈ 0.22–0.25** |
 
-At ~6 hours a day for 6 days, that's **≈ $8–9 for W1**, and endpoints come to **≈ $3**, under the $5 cap. Running 24/7, it would be about $170/month, which is why nightly teardown is mandatory.
+**Budget:** VPC endpoint spend ≤ $5/month; W1 total ≈ $8–9 (about 6 hours a day for 6 days); an account-level AWS Budgets alert at $50. Running 24/7 would be about $170/month, which is why per-session teardown is mandatory.
 
 ## Alternatives considered
 - **Public subnets + public IPs for Fargate:** about $0.08/hr cheaper, but compute would be reachable from the internet. Rejected for a healthcare customer.
 - **NAT Gateway:** about $0.045/hr plus data charges, and it allows open-ended egress. Rejected on cost and on the principle of least egress.
 - **Multi-AZ RDS:** rejected for dev; recommended for production.
+- **Customer-managed KMS key:** rejected for cost; recommended for production.

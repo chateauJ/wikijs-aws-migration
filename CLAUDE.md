@@ -16,9 +16,13 @@ Progress: see docs/journey.md. When I say "wrap up," or before a session ends, r
 - One Issue per PR (`Closes #N`).
 - At the end of every session, remind me to destroy anything that was applied.
 
-## Project facts (from ADR-001 and the 7R assessment)
-- 7R decision: Replatform. Legacy: docker-compose Wiki.js + Postgres on one EC2 host.
+## Project facts (see docs/adr/001-target-architecture.md, docs/adr/002-cutover.md, docs/assessment/7r-assessment.md, docs/backlog/w1-issues.md)
+- 7R decision: Replatform. Legacy: docker-compose Wiki.js + Postgres + Caddy on one EC2 host (Let's Encrypt staging in dev, production for rehearsal/video).
+- Domain `chaujason.dev`: hosted zone is imported, never created. Edge: `wiki.chaujason.dev` via CloudFront (ACM us-east-1); ALB origin `origin-wiki.chaujason.dev`. Cutover per ADR-002: Route 53 weighted, TTL 60, mode A.
+- Layout: `infra/bootstrap`, `infra/foundation`, `infra/legacy`, `infra/target/*`, separate state per layer. Foundation (persistent): state bucket, ECR, CloudTrail (mgmt events, locked-down bucket), hosted zone (imported), ACM certs, Backup vault, SNS topic, DMS roles. `make down` never touches foundation.
 - Private subnets for Fargate, RDS and DMS; VPC endpoints instead of NAT; no SSH, SSM only.
 - Security group chain: CloudFront prefix list -> ALB:443 -> Fargate:3000 -> RDS:5432.
-- RDS single-AZ is a deliberate dev/demo trade-off. Multi-AZ is the production recommendation.
-- Environments are torn down after each session; secrets use `recovery_window_in_days = 0`.
+- Encryption: AWS managed keys (customer-managed KMS is the production recommendation). RDS single-AZ is a dev/demo trade-off.
+- No overnight RDS snapshots; rebuild = seed loader + DMS. Secrets use `recovery_window_in_days = 0`.
+- Autoscaling: variable `min_tasks` (1 dev, 2 rehearsal/video), max 3. Wiki.js offline/HA spike is in Issue #7.
+- Budget: VPC endpoints <= $5/month; W1 total ~ $8-9; account AWS Budgets alert at $50.
