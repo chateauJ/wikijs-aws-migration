@@ -52,8 +52,15 @@ resource "aws_db_instance" "main" {
   publicly_accessible    = false
   multi_az               = false # ADR-001: single-AZ is the dev/demo trade-off
 
-  # AWS Backup takes the daily recovery points (backup.tf). RDS's own automated backups are
-  # kept at the 1-day minimum and deleted with the instance, so nothing outlives `make down`.
+  # Weekly restore drill (ADR-001 Amendment 2, #22): `make restore-drill` applies with
+  # -var restore_snapshot_identifier=<recovery point ARN>. The attribute forces replacement,
+  # so this instance is destroyed and created again from the snapshot, with the same
+  # identifier and endpoint. It's optional+computed: a later plain apply (variable null)
+  # keeps the value in state and plans no change, so the restored DB is left alone.
+  snapshot_identifier = var.restore_snapshot_identifier
+
+  # RDS's own automated backups are kept at the 1-day minimum and deleted with the
+  # instance, so nothing outlives `make down` (no daily AWS Backup plan: Amendment 2).
   backup_retention_period  = 1
   delete_automated_backups = true
   copy_tags_to_snapshot    = true
@@ -67,10 +74,7 @@ resource "aws_db_instance" "main" {
   enabled_cloudwatch_logs_exports     = ["postgresql"]
   apply_immediately                   = true
 
-  tags = {
-    Name          = local.name
-    "backup-plan" = local.backup_tag_value
-  }
+  tags = { Name = local.name }
 
   depends_on = [aws_cloudwatch_log_group.postgresql]
 

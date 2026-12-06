@@ -52,20 +52,8 @@ variable "snapshot_suffix" {
   default     = "manual"
 }
 
-variable "backup_vault_name" {
-  description = "Foundation's AWS Backup vault (persistent, so recovery points survive `make down`)."
+variable "restore_snapshot_identifier" {
+  description = "Snapshot or AWS Backup recovery point ARN to restore from (weekly restore drill, ADR-001 Amendment 2). Pass ONLY with -var from `make restore-drill`; never set it in tfvars. Default null = a fresh, empty DB."
   type        = string
-  default     = "wikijs"
-}
-
-variable "backup_schedule" {
-  description = "AWS Backup cron, UTC. 20:00 UTC is midday Pacific, when a session is most likely up; a job only runs if the DB exists at that time."
-  type        = string
-  default     = "cron(0 20 * * ? *)"
-}
-
-variable "backup_retention_days" {
-  description = "Days AWS Backup keeps each recovery point."
-  type        = number
-  default     = 7
+  default     = null
 }
