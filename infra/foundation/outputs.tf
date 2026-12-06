@@ -32,3 +32,8 @@ output "alerts_topic_arn" {
 output "backup_vault_name" {
   value = aws_backup_vault.main.name
 }
+
+output "github_plan_role_arn" {
+  description = "Set as the AWS_PLAN_ROLE_ARN repository variable for the PR workflow."
+  value       = aws_iam_role.github_plan.arn
+}

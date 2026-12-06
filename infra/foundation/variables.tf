@@ -32,3 +32,9 @@ variable "endpoint_budget_usd" {
   type        = number
   default     = 5
 }
+
+variable "github_repo" {
+  description = "GitHub repository (owner/name) whose pull-request workflows may assume the plan role."
+  type        = string
+  default     = "chateauJ/wikijs-aws-migration"
+}
