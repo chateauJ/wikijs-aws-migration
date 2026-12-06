@@ -20,3 +20,10 @@ Next step: Merge PR #12, then start Issue #3 (legacy), #5 (network) or #2 (CI), 
 Open decisions (Jason's to make): activate the `project` cost allocation tag in Billing (needed before the $5 endpoint budget sees spend); `infra/bootstrap/terraform.tfstate` exists only on this laptop at ~/sprint/wikijs-aws-migration (decide whether to back it up); carried over: ADR-002 "Consequences" `[Jason to confirm]` line.
 Resume/LinkedIn material earned: Built a Terraform foundation for an AWS replatform: S3-native state locking, imported Route 53 zone, DNS-validated ACM certs, CloudTrail audit trail, cost guardrails (AWS Budgets scoped by tag and usage type), and a teardown guard with offline mock-provider tests. [MEASURE: foundation monthly cost]
 Spend so far (AWS/API, if known): unknown (foundation went live 2026-12-05; estimated ≈ $1–2/month, not yet measured)
+
+## HANDOFF — 2026-12-06 · Week 1 · wikijs-aws-migration
+Done: Found that PR #12 (Issue #1) was merged before the SNS policy fix and the Issue #1 handoff were pushed, so `main` didn't match the applied foundation. Opened PR #13 to bring both onto `main`. Advised which repo files to sync to the Claude Project (`docs/journey.md`, `CLAUDE.md`; ADRs optional) and how to back up `infra/bootstrap/terraform.tfstate` to the state bucket.
+Next step: Merge PR #13, then start Issue #3 (legacy), #5 (network) or #2 (CI).
+Open decisions (Jason's to make): activate the `project` cost allocation tag in Billing; back up `infra/bootstrap/terraform.tfstate` (copy to `s3://<state-bucket>/bootstrap/`), or later move bootstrap to an S3 backend; carried over: ADR-002 "Consequences" `[Jason to confirm]` line.
+Resume/LinkedIn material earned: none new this session.
+Spend so far (AWS/API, if known): unknown (foundation live since 2026-12-05; estimated ≈ $1–2/month, not yet measured)
