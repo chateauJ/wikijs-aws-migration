@@ -21,4 +21,4 @@ Mode C (pre-armed reverse replication, RDS → legacy) is a stretch goal, attemp
 - Downtime is bounded by the 60 s TTL plus the write-freeze and CDC-drain steps; the real figure is `[MEASURE: actual downtime]` from the rehearsal.
 - Rollback is a weight flip, but data written to the target after cutover does not return to legacy (mode A).
 - The domain must be registered and its hosted zone imported before the first legacy deploy, because the certificates are issued against it.
-- `[Jason to confirm: any further consequences]`
+- Confirmed 2026-12-06 (Jason): no further consequences beyond those above.

@@ -79,7 +79,7 @@ Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutov
 - [ ] Master password via `manage_master_user_password` (RDS-managed secret)
 - [ ] App DB user secret in Secrets Manager with `recovery_window_in_days = 0` (nightly destroy/recreate would otherwise collide on the name)
 - [ ] AWS Backup plan by tag (daily, 7-day retention) into the **foundation** vault (a vault with recovery points can't be destroyed)
-- [ ] `skip_final_snapshot = true` by default; `SNAPSHOT=1` override
+- [ ] `skip_final_snapshot = true` by default; `SNAPSHOT=1` opt-in override (confirmed 2026-12-06)
 **Out of scope:** DMS.
 **Done when:** the app SG can connect (one-off check task or psql via SSM); `make down` leaves no snapshots unless `SNAPSHOT=1`.
  
