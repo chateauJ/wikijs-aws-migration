@@ -27,3 +27,8 @@ Next step: Merge PR #13, then start Issue #3 (legacy), #5 (network) or #2 (CI).
 Open decisions (Jason's to make): activate the `project` cost allocation tag in Billing; back up `infra/bootstrap/terraform.tfstate` (copy to `s3://<state-bucket>/bootstrap/`), or later move bootstrap to an S3 backend; carried over: ADR-002 "Consequences" `[Jason to confirm]` line.
 Resume/LinkedIn material earned: none new this session.
 Spend so far (AWS/API, if known): unknown (foundation live since 2026-12-05; estimated ≈ $1–2/month, not yet measured)
+
+## DECISIONS — 2026-12-06 · Week 1 · wikijs-aws-migration
+Decided (Jason): ADR-002 "Consequences" confirmed as written (no further items); `SNAPSHOT=1` opt-in override on `make down` stays in backlog #6 (default remains no snapshots); `model:*` labels stay public.
+Done by Jason: `project` cost allocation tag activated in Billing; bootstrap state backed up to `s3://wikijs-aws-migration-tfstate-202343499816/bootstrap/terraform.tfstate.backup` (verified identical to the live state, serial 9).
+Note: the live bootstrap state is in the `~/sprint/wikijs-aws-migration` checkout, not this clone; run bootstrap-dependent targets from there or restore the state first.
