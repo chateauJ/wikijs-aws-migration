@@ -27,6 +27,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Runs first on purpose: a NAT Gateway should fail on this guard, not incidentally
+      # on a lint rule, so the guard is demonstrably what enforces the policy.
+      - name: no NAT Gateway (source)
+        run: scripts/ci/no-nat-guard.sh source infra
+
       - name: fmt + validate
         run: make fmt validate
       - name: tflint
@@ -39,8 +44,6 @@ jobs:
         run: |
           pip install --quiet checkov
           checkov --config-file .checkov.yaml
-      - name: no NAT Gateway (source)
-        run: scripts/ci/no-nat-guard.sh source infra
       - name: seed has no PHI-like data
         run: scripts/ci/seed-phi-guard.sh seed
       - name: tests
