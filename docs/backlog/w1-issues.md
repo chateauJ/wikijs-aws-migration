@@ -32,7 +32,7 @@ Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutov
 ## #2 CI: GitHub Actions with OIDC (parallel after #1)
 **Context:** ADR-001; paths `.github/workflows/`, `infra/foundation/oidc.tf`
 **Tasks:**
-- [ ] OIDC provider + read-only plan role; trust limited to `repo:chateauJ/wikijs-aws-migration:pull_request`
+- [ ] OIDC provider + read-only plan role; trust limited to `repo:chateauJ@102707406/wikijs-aws-migration@1484999596:pull_request` (immutable-ID subject)
 - [ ] PR workflow: `terraform fmt -check`, `validate`, `tflint`, `checkov` (fail on HIGH), `plan` per stack posted as a PR comment
 - [ ] Guard: fail if any plan contains `aws_nat_gateway`
 - [ ] Seed guard: fail if `seed/` matches PHI-like patterns (SSN, MRN, DOB formats)

@@ -106,6 +106,7 @@ test:
 	$(TF) -chdir=$(FOUNDATION) init -input=false -backend=false >/dev/null
 	$(TF) -chdir=$(FOUNDATION) test
 	./tests/make_down_test.sh
+	./tests/ci_guards_test.sh
 
 # Optional: needs infracost and INFRACOST_API_KEY.
 cost:

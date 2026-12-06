@@ -149,3 +149,25 @@ run "dms_roles" {
     error_message = "DMS service roles must use the exact names DMS looks up."
   }
 }
+
+run "github_plan_role" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_role.github_plan.name == "wikijs-github-plan"
+    error_message = "CI plan role name changed."
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.github_plan_read_only.policy_arn == "arn:aws:iam::aws:policy/ReadOnlyAccess"
+    error_message = "CI plan role must be read-only."
+  }
+
+  assert {
+    condition = flatten([
+      for c in data.aws_iam_policy_document.github_plan_assume.statement[0].condition : tolist(c.values)
+      if c.variable == "token.actions.githubusercontent.com:sub"
+    ]) == ["repo:chateauJ@102707406/wikijs-aws-migration@1484999596:pull_request"]
+    error_message = "Trust must be limited to pull_request runs of this repo."
+  }
+}

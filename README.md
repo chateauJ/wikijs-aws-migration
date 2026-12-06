@@ -1,5 +1,7 @@
 # wikijs-aws-migration
 
+[![ci](https://github.com/chateauJ/wikijs-aws-migration/actions/workflows/ci.yml/badge.svg)](https://github.com/chateauJ/wikijs-aws-migration/actions/workflows/ci.yml)
+
 ## Problem
 ## Constraints
 ## Architecture
@@ -20,6 +22,8 @@ Prerequisites: Terraform >= 1.10, AWS CLI authenticated to the account, `make`.
 4. **Foundation.** `make foundation-up` creates the state bucket (`infra/bootstrap`, local state: keep `infra/bootstrap/terraform.tfstate` safe), writes `backend.hcl`, then plans and applies `infra/foundation`.
 5. **Confirm the SNS subscription** from the email AWS sends, or alerts are not delivered.
 6. **Activate the `project` cost allocation tag** in Billing → Cost allocation tags once it appears (after the first tagged resources exist). It takes up to 24 hours. Until then the $5 VPC endpoint budget, which filters on that tag, shows $0.
+
+7. **CI (one time, after the foundation applies the plan role).** In GitHub → Settings → Secrets and variables → Actions, set the repository variables `AWS_PLAN_ROLE_ARN` (`terraform -chdir=infra/foundation output -raw github_plan_role_arn`), `STATE_BUCKET`, `HOSTED_ZONE_ID`, and the secret `ALERT_EMAIL`. PRs then run fmt/validate/tflint/checkov/guards/tests and post a foundation plan comment. CI never applies.
 
 ## Stacks
 | Stack | State | Lifecycle |

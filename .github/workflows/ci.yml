@@ -1,0 +1,110 @@
+name: ci
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_IN_AUTOMATION: "1"
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Runs first on purpose: a NAT Gateway should fail on this guard, not incidentally
+      # on a lint rule, so the guard is demonstrably what enforces the policy.
+      - name: no NAT Gateway (source)
+        run: scripts/ci/no-nat-guard.sh source infra
+
+      - name: fmt + validate
+        run: make fmt validate
+      - name: tflint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init
+          tflint --recursive
+      - name: checkov
+        run: |
+          pip install --quiet checkov
+          checkov --config-file .checkov.yaml
+      - name: seed has no PHI-like data
+        run: scripts/ci/seed-phi-guard.sh seed
+      - name: tests
+        run: make test
+
+  plan:
+    # Fork PRs get no OIDC token (the role trusts this repo only). Skipped until AWS_PLAN_ROLE_ARN is set.
+    if: github.event.pull_request.head.repo.full_name == github.repository && vars.AWS_PLAN_ROLE_ARN != ''
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    env:
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+      TF_VAR_hosted_zone_id: ${{ vars.HOSTED_ZONE_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: us-west-2
+
+      # Only stacks with persistent state are planned. Per-session stacks (legacy, target/*)
+      # are empty between sessions, so a plan would only show a full create.
+      - name: plan foundation
+        id: plan
+        working-directory: infra/foundation
+        run: |
+          printf 'bucket = "%s"\nregion = "us-west-2"\n' "${{ vars.STATE_BUCKET }}" > "$RUNNER_TEMP/backend.hcl"
+          terraform init -input=false -backend-config="$RUNNER_TEMP/backend.hcl"
+          # -lock=false: the role is read-only and cannot write the lockfile object.
+          terraform plan -input=false -lock=false -no-color -out="$RUNNER_TEMP/foundation.tfplan"
+          terraform show -no-color "$RUNNER_TEMP/foundation.tfplan" > "$RUNNER_TEMP/foundation.txt"
+          terraform show -json "$RUNNER_TEMP/foundation.tfplan" > "$RUNNER_TEMP/foundation.json"
+      - name: no NAT Gateway (plan)
+        run: scripts/ci/no-nat-guard.sh plan "$RUNNER_TEMP/foundation.json"
+
+      - name: comment plan
+        if: always() && steps.plan.outcome != 'skipped'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PLAN_FILE: ${{ runner.temp }}/foundation.txt
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- ci-plan:foundation -->';
+            let body = fs.existsSync(process.env.PLAN_FILE)
+              ? fs.readFileSync(process.env.PLAN_FILE, 'utf8') : '(no plan output)';
+            if (body.length > 60000) body = body.slice(0, 60000) + '\n... truncated ...';
+            const status = process.env.PLAN_OUTCOME === 'success' ? 'succeeded' : 'FAILED';
+            const text = `${marker}\n### terraform plan: foundation (${status})\n<details><summary>Plan</summary>\n\n\`\`\`\n${body}\n\`\`\`\n</details>`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const existing = comments.find(c => c.body && c.body.startsWith(marker));
+            if (existing) await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body: text });
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body: text });

@@ -1,0 +1,26 @@
+# Checkov gate for CI. Open-source Checkov has no severity data (that needs a Prisma/Bridgecrew
+# key), so "fail on HIGH" is approximated by failing on every finding except the documented
+# baseline below. Each skip is a deliberate dev/demo trade-off; revisit for production.
+directory:
+  - infra
+framework:
+  - terraform
+compact: true
+quiet: true
+skip-check:
+  # Encryption uses AWS-managed keys (CLAUDE.md: customer-managed KMS is the production recommendation).
+  - CKV_AWS_166  # Backup vault KMS CMK
+  - CKV_AWS_35   # CloudTrail KMS CMK
+  - CKV_AWS_136  # ECR KMS
+  - CKV_AWS_26   # SNS encryption (aws/sns key)
+  - CKV_AWS_145  # S3 default encryption with KMS (SSE-S3 in use)
+  # Cost-driven omissions for a short-lived demo.
+  - CKV_AWS_18   # S3 access logging
+  - CKV_AWS_144  # S3 cross-region replication
+  - CKV2_AWS_62  # S3 event notifications
+  - CKV_AWS_252  # CloudTrail SNS topic
+  - CKV2_AWS_10  # CloudTrail -> CloudWatch Logs
+  - CKV2_AWS_38  # Route 53 DNSSEC
+  - CKV2_AWS_39  # Route 53 query logging
+  # Cheap to fix, but changing the applied foundation is out of scope for Issue #2.
+  - CKV_AWS_300  # S3 lifecycle: abort incomplete multipart uploads
