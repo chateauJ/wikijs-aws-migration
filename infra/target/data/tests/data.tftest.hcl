@@ -7,14 +7,12 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
-  mock_data "aws_backup_vault" {
-    defaults = { name = "wikijs" }
-  }
   mock_resource "aws_db_instance" {
     defaults = {
-      address     = "wikijs.abc123.us-west-2.rds.amazonaws.com"
-      port        = 5432
-      resource_id = "db-TESTRESOURCEID"
+      snapshot_identifier = "" # computed; AWS leaves it empty when the DB isn't restored
+      address             = "wikijs.abc123.us-west-2.rds.amazonaws.com"
+      port                = 5432
+      resource_id         = "db-TESTRESOURCEID"
       master_user_secret = [{
         secret_arn    = "arn:aws:secretsmanager:us-west-2:111122223333:secret:rds!db-test"
         kms_key_id    = "alias/aws/secretsmanager"
@@ -102,33 +100,6 @@ run "app_secret" {
   }
 }
 
-run "aws_backup" {
-  command = apply
-
-  assert {
-    condition     = one(aws_backup_plan.rds.rule).target_vault_name == "wikijs"
-    error_message = "Recovery points must go to the foundation vault."
-  }
-
-  assert {
-    condition     = one(one(aws_backup_plan.rds.rule).lifecycle).delete_after == 7
-    error_message = "Recovery points must be kept 7 days."
-  }
-
-  assert {
-    condition     = can(regex("^cron\\(\\d+ \\d+ \\* \\* \\? \\*\\)$", one(aws_backup_plan.rds.rule).schedule))
-    error_message = "The backup schedule must be daily."
-  }
-
-  assert {
-    condition = (
-      one(aws_backup_selection.rds.selection_tag).key == "backup-plan" &&
-      aws_db_instance.main.tags["backup-plan"] == one(aws_backup_selection.rds.selection_tag).value
-    )
-    error_message = "The selection must pick the DB by its backup-plan tag."
-  }
-}
-
 run "bootstrap_lambda" {
   command = apply
 
@@ -177,5 +148,44 @@ run "snapshot_opt_in" {
   assert {
     condition     = !aws_db_instance.main.skip_final_snapshot && aws_db_instance.main.final_snapshot_identifier == "wikijs-final-202612061200"
     error_message = "SNAPSHOT=1 must take a timestamped final snapshot."
+  }
+}
+
+# Restore drill (ADR-001 Amendment 2, #22). These three runs share state, in order.
+run "no_restore_by_default" {
+  command = apply
+
+  assert {
+    condition     = aws_db_instance.main.snapshot_identifier == ""
+    error_message = "Without -var restore_snapshot_identifier the DB must not restore from a snapshot."
+  }
+
+  assert {
+    condition     = !contains(keys(aws_db_instance.main.tags), "backup-plan")
+    error_message = "The daily AWS Backup plan was removed (Amendment 2); the DB must not carry its tag."
+  }
+}
+
+run "restore_from_snapshot" {
+  command = apply
+
+  variables {
+    restore_snapshot_identifier = "arn:aws:rds:us-west-2:111122223333:snapshot:awsbackup:job-test"
+  }
+
+  assert {
+    condition     = aws_db_instance.main.snapshot_identifier == "arn:aws:rds:us-west-2:111122223333:snapshot:awsbackup:job-test"
+    error_message = "restore_snapshot_identifier must feed snapshot_identifier."
+  }
+}
+
+run "restore_not_repeated" {
+  # A plain apply after a drill (no -var) must leave the restored DB alone: the attribute
+  # is optional+computed, so a null config keeps the state value (no forced replacement).
+  command = plan
+
+  assert {
+    condition     = aws_db_instance.main.snapshot_identifier == "arn:aws:rds:us-west-2:111122223333:snapshot:awsbackup:job-test"
+    error_message = "A plan without -var after a restore must not change snapshot_identifier (it would replace the DB)."
   }
 }
