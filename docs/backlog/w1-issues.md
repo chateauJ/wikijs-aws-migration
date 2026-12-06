@@ -79,7 +79,7 @@ Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutov
 - [ ] RDS Postgres single-AZ (per ADR-001), same major as legacy (16), db.t4g.micro, private-data subnets, not public, encrypted with `aws/rds`
 - [ ] Master password via `manage_master_user_password` (RDS-managed secret)
 - [ ] App DB user secret in Secrets Manager with `recovery_window_in_days = 0` (nightly destroy/recreate would otherwise collide on the name)
-- [ ] Variable `restore_snapshot_identifier` (default `null`) → `snapshot_identifier`, for the weekly restore drill (#22). Pass it **only by `-var`** (from `make restore-drill`), never in tfvars. The DB ignores later changes to it (`lifecycle.ignore_changes`), and the drill triggers the restore with `-replace=aws_db_instance.main`.
+- [ ] Variable `restore_snapshot_identifier` (default `null`) → `snapshot_identifier`, for the weekly restore drill (#22). Pass it **only by `-var`** (from `make restore-drill`), never in tfvars. It forces replacement, so passing it restores the DB in place; a later plain apply keeps the state value and doesn't replace it again.
 - [ ] `skip_final_snapshot = true` by default; `SNAPSHOT=1` opt-in override (confirmed 2026-12-06)
 - ~~AWS Backup plan by tag (daily, 7-day retention)~~: removed by Amendment 2 (the weekly restore drill, #22, replaces it)
 **Out of scope:** DMS; the restore drill itself (#22).
@@ -136,7 +136,7 @@ Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutov
 **Tasks:**
 - [ ] Foundation: an IAM role for AWS Backup to back up and restore RDS, if one doesn't exist yet
 - [ ] `make backup-now`: on-demand backup job (target RDS → foundation vault, `DeleteAfterDays = 1`). Waits until it completes and prints the recovery point ARN and creation time.
-- [ ] `make restore-drill BACKUP_ARN=…`: records T0, applies `infra/target/data` with `-replace=aws_db_instance.main -var restore_snapshot_identifier=…` (the DB ignores later changes to `snapshot_identifier`, so `-replace` is what triggers the restore), records T1, forces a new ECS deployment, records T2
+- [ ] `make restore-drill BACKUP_ARN=…`: records T0, applies `infra/target/data` with `-var restore_snapshot_identifier=…`, records T1, forces a new ECS deployment, records T2
 - [ ] Canary: write `canary-after-backup` through the Wiki.js GraphQL API (reuse the #4 loader's API client)
 - [ ] `make drill-verify`: seed pages present, canary absent, then writes `docs/results/restore-drill-<date>.json`
 - [ ] `docs/runbook/restore-drill.md`: steps 1–8 from the amendment, including the pre-check "DMS task stopped"
