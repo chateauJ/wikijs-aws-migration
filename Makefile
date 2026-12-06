@@ -1,5 +1,5 @@
 # wikijs-aws-migration — session lifecycle.
-# Persistent: infra/bootstrap (local state) and infra/foundation. `make down` never touches them.
+# Persistent: infra/bootstrap and infra/foundation (state in S3). `make down` never touches them.
 # Per session: infra/legacy and infra/target/* (destroyed by `make down`).
 
 SHELL  := /bin/bash
@@ -10,6 +10,11 @@ DOMAIN ?= chaujason.dev
 BOOTSTRAP  := infra/bootstrap
 FOUNDATION := infra/foundation
 BACKEND    := $(CURDIR)/backend.hcl
+AWS        ?= aws
+
+# Must match aws_s3_bucket.state in infra/bootstrap/main.tf.
+STATE_BUCKET_PREFIX    := wikijs-aws-migration-tfstate-
+LOCAL_BACKEND_OVERRIDE := $(BOOTSTRAP)/local_backend_override.tf
 
 # `make down` order: target layers in reverse dependency order, then legacy.
 DOWN_STACKS ?= infra/target/dms infra/target/edge infra/target/compute infra/target/data infra/target/network infra/legacy
@@ -33,18 +38,29 @@ help:
 
 ## --- Persistent stacks -------------------------------------------------------
 
-# Creates the remote-state bucket once (local state; terraform prompts before applying).
+# Creates the remote-state bucket once. Bootstrap's own state lives in that bucket
+# (key bootstrap/terraform.tfstate), so on a fresh account it applies with a temporary
+# local-backend override, then migrates the state into the bucket it just created.
+# A non-empty local terraform.tfstate means an earlier run stopped before migrating: resume it.
 bootstrap:
-	@if $(TF) -chdir=$(BOOTSTRAP) output -raw state_bucket >/dev/null 2>&1; then \
-	  echo "bootstrap: state bucket already exists"; \
-	else \
-	  $(TF) -chdir=$(BOOTSTRAP) init -input=false && $(TF) -chdir=$(BOOTSTRAP) apply; \
-	fi
+	@account=$$($(AWS) sts get-caller-identity --query Account --output text) || exit 1; \
+	bucket=$(STATE_BUCKET_PREFIX)$$account; \
+	if $(AWS) s3api head-bucket --bucket "$$bucket" >/dev/null 2>&1 && [ ! -s $(BOOTSTRAP)/terraform.tfstate ]; then \
+	  echo "bootstrap: state bucket $$bucket already exists"; exit 0; \
+	fi; \
+	trap 'rm -f $(LOCAL_BACKEND_OVERRIDE)' EXIT; \
+	printf 'terraform {\n  backend "local" {}\n}\n' > $(LOCAL_BACKEND_OVERRIDE); \
+	$(TF) -chdir=$(BOOTSTRAP) init -input=false -reconfigure && $(TF) -chdir=$(BOOTSTRAP) apply || exit 1; \
+	rm -f $(LOCAL_BACKEND_OVERRIDE); \
+	printf 'bucket = "%s"\nregion = "%s"\n' "$$bucket" "$(REGION)" > $(BACKEND); \
+	$(TF) -chdir=$(BOOTSTRAP) init -input=false -migrate-state -force-copy -backend-config=$(BACKEND) || exit 1; \
+	echo "bootstrap: state migrated to s3://$$bucket/bootstrap/terraform.tfstate"
 
 # Shared partial backend config (bucket + region); each stack sets its own key.
+# The bucket name is fixed by infra/bootstrap/main.tf, so it comes from the account ID.
 backend: bootstrap
-	@printf 'bucket = "%s"\nregion = "%s"\n' \
-	  "$$($(TF) -chdir=$(BOOTSTRAP) output -raw state_bucket)" "$(REGION)" > $(BACKEND)
+	@account=$$($(AWS) sts get-caller-identity --query Account --output text) || exit 1; \
+	printf 'bucket = "%s"\nregion = "%s"\n' "$(STATE_BUCKET_PREFIX)$$account" "$(REGION)" > $(BACKEND)
 	@echo "wrote $(BACKEND)"
 
 check-account-budget:
@@ -107,6 +123,7 @@ test:
 	$(TF) -chdir=$(FOUNDATION) test
 	./tests/make_down_test.sh
 	./tests/ci_guards_test.sh
+	./tests/bootstrap_test.sh
 
 # Optional: needs infracost and INFRACOST_API_KEY.
 cost:
