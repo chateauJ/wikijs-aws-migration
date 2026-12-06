@@ -48,7 +48,7 @@ flowchart LR
 
 ## Lifecycle and layout
 Terraform roots, each with its own state:
-- `infra/bootstrap` (local state): the remote-state S3 bucket.
+- `infra/bootstrap`: the remote-state S3 bucket. Its own state is created locally, then migrated into that bucket.
 - `infra/foundation` (persistent, a few dollars a month at most): state bucket, ECR repository, CloudTrail and its locked-down log bucket, the **imported** Route 53 hosted zone (Terraform never creates it), ACM certificates, AWS Backup vault, SNS alerts topic, DMS service roles.
 - `infra/legacy` (destroyed per session): legacy VPC, EC2 host, Elastic IP, `legacy` weighted record.
 - `infra/target/{network,data,compute,edge,dms}` (destroyed per session): VPC, endpoints, RDS, ECS/ALB, CloudFront/WAF, DMS.
