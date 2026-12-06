@@ -9,6 +9,8 @@ DOMAIN ?= chaujason.dev
 
 BOOTSTRAP  := infra/bootstrap
 FOUNDATION := infra/foundation
+NETWORK    := infra/target/network
+LEGACY     := infra/legacy
 BACKEND    := $(CURDIR)/backend.hcl
 AWS        ?= aws
 
@@ -86,6 +88,29 @@ foundation-up: foundation-plan
 	$(TF) -chdir=$(FOUNDATION) apply -input=false foundation.tfplan
 	@rm -f $(FOUNDATION)/foundation.tfplan
 
+## --- Per-session stacks ----------------------------------------------------
+
+# Network layer (#5); data, compute, edge and dms join this target in #6-#9.
+# Peers with the legacy VPC when the legacy stack is up (its `vpc_id` output, #3).
+# ENDPOINT_AZ_COUNT=2 for demo day; ECS_EXEC=1 adds the ssm endpoints.
+ENDPOINT_AZ_COUNT ?= 1
+ECS_EXEC          ?= 0
+
+target-up: backend check-account-budget
+	@legacy_vpc=$$($(TF) -chdir=$(LEGACY) output -raw vpc_id 2>/dev/null || true); \
+	case "$$legacy_vpc" in vpc-*) echo "target-up: peering with legacy $$legacy_vpc";; \
+	  *) legacy_vpc=""; echo "target-up: legacy stack not up, skipping peering";; esac; \
+	exec_flag=false; [ "$(ECS_EXEC)" = "1" ] && exec_flag=true; \
+	$(TF) -chdir=$(NETWORK) init -input=false -backend-config=$(BACKEND) && \
+	$(TF) -chdir=$(NETWORK) plan -input=false -out=network.tfplan \
+	  -var "endpoint_az_count=$(ENDPOINT_AZ_COUNT)" -var "enable_ecs_exec=$$exec_flag" \
+	  -var "legacy_vpc_id=$$legacy_vpc"
+	@if [ "$(AUTO_APPROVE)" != "1" ]; then \
+	  read -r -p "Apply this network plan? [y/N] " ans; [ "$$ans" = "y" ] || { echo "aborted"; exit 1; }; \
+	fi
+	$(TF) -chdir=$(NETWORK) apply -input=false network.tfplan
+	@rm -f $(NETWORK)/network.tfplan
+
 ## --- Per-session teardown ----------------------------------------------------
 
 down:
@@ -118,9 +143,14 @@ validate:
 	  $(TF) -chdir="$$s" init -input=false -backend=false >/dev/null && $(TF) -chdir="$$s" validate || exit 1; \
 	done
 
+# Offline terraform tests (mock providers) for every stack that has a tests/ dir.
+TEST_STACKS = $(patsubst %/tests/,%,$(sort $(dir $(wildcard infra/*/tests/*.tftest.hcl infra/target/*/tests/*.tftest.hcl))))
+
 test:
-	$(TF) -chdir=$(FOUNDATION) init -input=false -backend=false >/dev/null
-	$(TF) -chdir=$(FOUNDATION) test
+	@for s in $(TEST_STACKS); do \
+	  echo "test: $$s"; \
+	  $(TF) -chdir="$$s" init -input=false -backend=false >/dev/null && $(TF) -chdir="$$s" test || exit 1; \
+	done
 	./tests/make_down_test.sh
 	./tests/ci_guards_test.sh
 	./tests/bootstrap_test.sh
@@ -135,7 +165,6 @@ cost:
 ## --- Later issues (stubs) ----------------------------------------------------
 
 legacy-up:      ; @echo "legacy-up: not implemented yet (#3)" >&2; exit 1
-target-up:      ; @echo "target-up: not implemented yet (#5-#8)" >&2; exit 1
 seed:           ; @echo "seed: not implemented yet (#4)" >&2; exit 1
 mirror-image:   ; @echo "mirror-image: not implemented yet (#7)" >&2; exit 1
 migrate-start:  ; @echo "migrate-start: not implemented yet (#9)" >&2; exit 1
