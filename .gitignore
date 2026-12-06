@@ -16,3 +16,6 @@ terraform.rc
 # Generated / local-only
 backend.hcl
 *.tfplan
+
+# db-bootstrap Lambda build output (make db-bootstrap-build)
+infra/target/data/lambda/build/
