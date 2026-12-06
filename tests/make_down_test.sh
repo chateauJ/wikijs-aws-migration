@@ -9,8 +9,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/make-down-test.XXXXXX")
 
 cleanup() {
   rm -f "$work/terraform" "$work/tf.log" \
-        "$work/legacy/main.tf" "$work/legacy/.deployed" "$work/network/main.tf"
-  rmdir "$work/legacy" "$work/network" "$work" 2>/dev/null || true
+        "$work/legacy/main.tf" "$work/legacy/.deployed" "$work/network/main.tf" \
+        "$work/target/data/main.tf" "$work/target/data/.deployed"
+  rmdir "$work/legacy" "$work/network" "$work/target/data" "$work/target" "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -72,3 +73,22 @@ defaults=$(make -s -C "$repo" -pn down 2>/dev/null | sed -n 's/^DOWN_STACKS ?*= 
 [[ -n "$defaults" ]] || fail "could not read the default DOWN_STACKS"
 ! grep -Eq 'foundation|bootstrap' <<<"$defaults" || fail "default DOWN_STACKS includes a persistent stack"
 pass "default down list excludes persistent stacks"
+
+# 6. Data stack, default: destroyed with no snapshot step (ADR-001: no overnight snapshots).
+mkdir -p "$work/target/data"
+touch "$work/target/data/main.tf" "$work/target/data/.deployed"
+: > "$log"
+out=$(mk down DOWN_STACKS="$work/target/data")
+grep -q -- "-chdir=$work/target/data destroy" "$log" || fail "data stack not destroyed"
+! grep -q "final_snapshot" "$log" || fail "snapshot requested without SNAPSHOT=1"
+pass "data stack destroyed without a final snapshot by default"
+
+# 7. SNAPSHOT=1: final_snapshot is applied to the DB before the destroy.
+: > "$log"
+out=$(mk down DOWN_STACKS="$work/target/data" SNAPSHOT=1)
+grep -q "final snapshot wikijs-final-" <<<"$out" || fail "no snapshot message, got: $out"
+apply_line=$(grep -n -- "apply .*-target=aws_db_instance.main -var final_snapshot=true -var snapshot_suffix=[0-9]\{12\}" "$log" | cut -d: -f1)
+destroy_line=$(grep -n -- "-chdir=$work/target/data destroy" "$log" | cut -d: -f1)
+[[ -n "$apply_line" && -n "$destroy_line" && "$apply_line" -lt "$destroy_line" ]] \
+  || fail "SNAPSHOT=1 must apply final_snapshot before destroy; log: $(cat "$log")"
+pass "SNAPSHOT=1 sets a timestamped final snapshot before destroy"

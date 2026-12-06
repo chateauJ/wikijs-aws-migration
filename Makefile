@@ -10,6 +10,7 @@ DOMAIN ?= chaujason.dev
 BOOTSTRAP  := infra/bootstrap
 FOUNDATION := infra/foundation
 NETWORK    := infra/target/network
+DATA       := infra/target/data
 LEGACY     := infra/legacy
 BACKEND    := $(CURDIR)/backend.hcl
 AWS        ?= aws
@@ -28,6 +29,7 @@ ACCOUNT_BUDGET ?= My Monthly Cost Budget
 TF_STACKS = $(BOOTSTRAP) $(FOUNDATION) $(patsubst %/,%,$(sort $(dir $(wildcard infra/legacy/*.tf infra/target/*/*.tf))))
 
 .PHONY: help bootstrap backend check-account-budget foundation-plan foundation-up down \
+        db-bootstrap-build \
         fmt validate test cost legacy-up target-up seed mirror-image \
         migrate-start migrate-status migrate-stop cutover rollback
 
@@ -90,7 +92,7 @@ foundation-up: foundation-plan
 
 ## --- Per-session stacks ----------------------------------------------------
 
-# Network layer (#5); data, compute, edge and dms join this target in #6-#9.
+# Network (#5), then data (#6); compute, edge and dms join this target in #7-#9.
 # Peers with the legacy VPC when the legacy stack is up (its `vpc_id` output, #3).
 # ENDPOINT_AZ_COUNT=2 for demo day; ECS_EXEC=1 adds the ssm endpoints.
 ENDPOINT_AZ_COUNT ?= 1
@@ -110,8 +112,25 @@ target-up: backend check-account-budget
 	fi
 	$(TF) -chdir=$(NETWORK) apply -input=false network.tfplan
 	@rm -f $(NETWORK)/network.tfplan
+	@$(MAKE) --no-print-directory db-bootstrap-build
+	$(TF) -chdir=$(DATA) init -input=false -backend-config=$(BACKEND)
+	$(TF) -chdir=$(DATA) plan -input=false -out=data.tfplan
+	@if [ "$(AUTO_APPROVE)" != "1" ]; then \
+	  read -r -p "Apply this data plan? [y/N] " ans; [ "$$ans" = "y" ] || { echo "aborted"; exit 1; }; \
+	fi
+	$(TF) -chdir=$(DATA) apply -input=false data.tfplan
+	@rm -f $(DATA)/data.tfplan
+	@$(TF) -chdir=$(DATA) output -json db_bootstrap_result
+
+# db-bootstrap Lambda package (#6): handler + hash-pinned pg8000 + RDS CA bundle.
+db-bootstrap-build:
+	@python3 $(DATA)/lambda/build.py
 
 ## --- Per-session teardown ----------------------------------------------------
+
+# SNAPSHOT=1 keeps a final RDS snapshot (wikijs-final-<UTC timestamp>); default is none
+# (ADR-001). Destroy reads skip_final_snapshot from state, so it is applied to the DB first.
+SNAPSHOT ?= 0
 
 down:
 	@for s in $(DOWN_STACKS); do \
@@ -125,6 +144,12 @@ down:
 	  if [ -z "$$($(TF) -chdir="$$s" state list 2>/dev/null)" ]; then \
 	    echo "down: $$s has no resources, skipping"; continue; \
 	  fi; \
+	  case "$$s" in */target/data) if [ "$(SNAPSHOT)" = "1" ]; then \
+	    suffix=$$(date -u +%Y%m%d%H%M); \
+	    echo "down: SNAPSHOT=1, final snapshot wikijs-final-$$suffix"; \
+	    $(TF) -chdir="$$s" apply -input=false -auto-approve -target=aws_db_instance.main \
+	      -var final_snapshot=true -var "snapshot_suffix=$$suffix" || exit 1; \
+	  fi;; esac; \
 	  echo "down: destroying $$s"; \
 	  $(TF) -chdir="$$s" destroy -input=false -auto-approve || exit 1; \
 	  destroyed=$$((destroyed + 1)); \
@@ -146,7 +171,7 @@ validate:
 # Offline terraform tests (mock providers) for every stack that has a tests/ dir.
 TEST_STACKS = $(patsubst %/tests/,%,$(sort $(dir $(wildcard infra/*/tests/*.tftest.hcl infra/target/*/tests/*.tftest.hcl))))
 
-test:
+test: db-bootstrap-build
 	@for s in $(TEST_STACKS); do \
 	  echo "test: $$s"; \
 	  $(TF) -chdir="$$s" init -input=false -backend=false >/dev/null && $(TF) -chdir="$$s" test || exit 1; \
@@ -154,6 +179,7 @@ test:
 	./tests/make_down_test.sh
 	./tests/ci_guards_test.sh
 	./tests/bootstrap_test.sh
+	python3 tests/db_bootstrap_test.py
 
 # Optional: needs infracost and INFRACOST_API_KEY.
 cost:
