@@ -167,7 +167,7 @@ run "github_plan_role" {
     condition = flatten([
       for c in data.aws_iam_policy_document.github_plan_assume.statement[0].condition : tolist(c.values)
       if c.variable == "token.actions.githubusercontent.com:sub"
-    ]) == ["repo:chateauJ/wikijs-aws-migration:pull_request"]
+    ]) == ["repo:chateauJ@102707406/wikijs-aws-migration@1484999596:pull_request"]
     error_message = "Trust must be limited to pull_request runs of this repo."
   }
 }

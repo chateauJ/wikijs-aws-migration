@@ -33,8 +33,8 @@ variable "endpoint_budget_usd" {
   default     = 5
 }
 
-variable "github_repo" {
-  description = "GitHub repository (owner/name) whose pull-request workflows may assume the plan role."
+variable "github_oidc_repo_subject" {
+  description = "Subject prefix GitHub puts in this repo's OIDC tokens. The repo uses immutable IDs (see `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`), which survive renames and cannot be claimed by a recreated repo of the same name."
   type        = string
-  default     = "chateauJ/wikijs-aws-migration"
+  default     = "repo:chateauJ@102707406/wikijs-aws-migration@1484999596"
 }
