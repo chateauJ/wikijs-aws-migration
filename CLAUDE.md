@@ -23,6 +23,6 @@ Progress: see docs/journey.md. When I say "wrap up," or before a session ends, r
 - Private subnets for Fargate, RDS and DMS; VPC endpoints instead of NAT; no SSH, SSM only.
 - Security group chain: CloudFront prefix list -> ALB:443 -> Fargate:3000 -> RDS:5432.
 - Encryption: AWS managed keys (customer-managed KMS is the production recommendation). RDS single-AZ is a dev/demo trade-off.
-- No overnight RDS snapshots; rebuild = seed loader + DMS. Secrets use `recovery_window_in_days = 0`.
+- No overnight RDS snapshots; weekly restore drill per Amendment 2 (docs/adr/001-amendment-2-restore-drill.md). Rebuild = seed loader + DMS. Secrets use `recovery_window_in_days = 0`.
 - Autoscaling: variable `min_tasks` (1 dev, 2 rehearsal/video), max 3. Wiki.js offline/HA spike is in Issue #7.
 - Budget: VPC endpoints <= $5/month; W1 total ~ $8-9; account AWS Budgets alert at $50.

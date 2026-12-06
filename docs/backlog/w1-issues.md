@@ -1,5 +1,5 @@
 # W1 Backlog — wikijs-aws-migration
-Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutover.md). One section per GitHub Issue; Issues #1–#10 carry the same text.
+Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutover.md). One section per GitHub Issue; Issues #1–#10 and #22 carry the same text.
 
 ## Build order and lanes
 ```
@@ -8,6 +8,7 @@ Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutov
                 ├── #3 legacy ──────────────┐                   │
                 └── #5 network ── #6 data ──┼── #9 DMS ─────────┼── #10 cutover + rollback + k6
                                     └── #7 compute ── #8 edge ──┘
+#6 + #7 + #10 ── #22 weekly restore drill (Wednesday, after the cutover rehearsal)
 ```
 - **Parallel-safe:** #4 anytime; #2, #3, #5 after #1 (separate state dirs); #9 alongside #7/#8.
 
@@ -73,15 +74,16 @@ Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutov
 **Done when:** apply/destroy clean; CI NAT guard passes; SG rules match the list above.
  
 ## #6 Target data layer
-**Context:** ADR-001 data section; path `infra/target/data/`
+**Context:** ADR-001 data section and [Amendment 2](../adr/001-amendment-2-restore-drill.md); path `infra/target/data/`
 **Tasks:**
-- [ ] RDS Postgres single-AZ (per ADR-001), same major as legacy, db.t4g.micro, private-data subnets, not public, encrypted with `aws/rds`
+- [ ] RDS Postgres single-AZ (per ADR-001), same major as legacy (16), db.t4g.micro, private-data subnets, not public, encrypted with `aws/rds`
 - [ ] Master password via `manage_master_user_password` (RDS-managed secret)
 - [ ] App DB user secret in Secrets Manager with `recovery_window_in_days = 0` (nightly destroy/recreate would otherwise collide on the name)
-- [ ] AWS Backup plan by tag (daily, 7-day retention) into the **foundation** vault (a vault with recovery points can't be destroyed)
+- [ ] Variable `restore_snapshot_identifier` (default `null`) → `snapshot_identifier`, for the weekly restore drill (#22). Pass it **only by `-var`** (from `make restore-drill`), never in tfvars. It forces replacement, so passing it restores the DB in place; a later plain apply keeps the state value and doesn't replace it again.
 - [ ] `skip_final_snapshot = true` by default; `SNAPSHOT=1` opt-in override (confirmed 2026-12-06)
-**Out of scope:** DMS.
-**Done when:** the app SG can connect (one-off check task or psql via SSM); `make down` leaves no snapshots unless `SNAPSHOT=1`.
+- ~~AWS Backup plan by tag (daily, 7-day retention)~~: removed by Amendment 2 (the weekly restore drill, #22, replaces it)
+**Out of scope:** DMS; the restore drill itself (#22).
+**Done when:** the app SG can connect (one-off check task or psql via SSM); `make down` leaves no snapshots unless `SNAPSHOT=1`; `terraform plan` with no `-var` shows no snapshot restore.
  
 ## #7 Target compute: ECS Fargate + ALB
 **Context:** ADR-001 compute section; paths `infra/target/compute/`, `scripts/mirror-image.sh`
@@ -127,3 +129,17 @@ Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutov
 **Out of scope:** recording the video (Jason, Thursday).
 **Done when:** one full rehearsal produces a probe log with downtime < 5 min, k6 before/after JSON, and a successful rollback; the runbook has been reviewed by Jason.
  
+ 
+## #22 Weekly restore drill
+
+**Context:** ADR-001 Amendment 2 (`docs/adr/001-amendment-2-restore-drill.md`). Paths: `scripts/backup-now.sh`, `scripts/restore-drill.sh`, `scripts/drill-verify.sh`, `docs/runbook/restore-drill.md`, `infra/foundation/` (backup role, if missing)
+**Tasks:**
+- [ ] Foundation: an IAM role for AWS Backup to back up and restore RDS, if one doesn't exist yet
+- [ ] `make backup-now`: on-demand backup job (target RDS → foundation vault, `DeleteAfterDays = 1`). Waits until it completes and prints the recovery point ARN and creation time.
+- [ ] `make restore-drill BACKUP_ARN=…`: records T0, applies `infra/target/data` with `-var restore_snapshot_identifier=…`, records T1, forces a new ECS deployment, records T2
+- [ ] Canary: write `canary-after-backup` through the Wiki.js GraphQL API (reuse the #4 loader's API client)
+- [ ] `make drill-verify`: seed pages present, canary absent, then writes `docs/results/restore-drill-<date>.json`
+- [ ] `docs/runbook/restore-drill.md`: steps 1–8 from the amendment, including the pre-check "DMS task stopped"
+**Out of scope:** point-in-time recovery, cross-region copy, Multi-AZ.
+**Done when:** one drill produces the results JSON with T0/T1/T2, the recovery point and canary-absent = true. After `make down`, no RDS instance remains, and the vault is empty within 24 hours.
+**Model:** Default. **Depends on:** #6, #7, #10.

@@ -26,7 +26,7 @@ The current design (ADR-001, Amendment 1) keeps no snapshots. Every session rebu
    - The restore is **codified in Terraform**: `infra/target/data` takes an optional variable `restore_snapshot_identifier` (default `null`) that feeds `snapshot_identifier` on `aws_db_instance`.
 4. **Terraform mechanics, stated plainly:**
    - Changing `snapshot_identifier` forces the database to be **replaced**. Terraform destroys the current instance *before* it creates the restored one. This is deliberate, because it is the real production recovery path. It is also destructive: if the restore fails, the data is gone until the next seed + DMS rebuild.
-   - Pass the variable **only on the command line** (`-var`, via `make restore-drill`). Never commit it to tfvars, or every later `apply` would replace the database again.
+   - Pass the variable **only on the command line** (`-var`, via `make restore-drill`). Never commit it to tfvars: the restore must be a deliberate, one-off action. `snapshot_identifier` is optional and computed, so a later plain apply (variable unset) keeps the value in state and does **not** replace the database again.
    - Keep the same DB identifier so the endpoint doesn't change. After the restore, force a new ECS deployment so the Wiki.js tasks reconnect.
    - `manage_master_user_password` stays on. The restored database keeps the app user from the snapshot, and the app secret in Secrets Manager is unchanged.
  
@@ -77,7 +77,7 @@ Wednesday, **after** the #10 cutover rehearsal succeeds. At that point RDS is th
 - Add: variable `restore_snapshot_identifier` (default `null`) → `snapshot_identifier`. Document that it is passed only by `-var`.
 - Done when (addition): `terraform plan` with no `-var` shows no snapshot restore.
  
-**New Issue #11: Weekly restore drill**
+**New Issue #22: Weekly restore drill** (planned as #11; GitHub issues and PRs share numbers, and #11 is a PR)
 - **Context:** ADR-001 Amendment 2. Paths: `scripts/backup-now.sh`, `scripts/restore-drill.sh`, `scripts/drill-verify.sh`, `docs/runbook/restore-drill.md`, `infra/foundation/` (backup role, if missing)
 - **Tasks:**
   - [ ] Foundation: an IAM role for AWS Backup to back up and restore RDS, if one doesn't exist yet

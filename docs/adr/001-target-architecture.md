@@ -1,6 +1,6 @@
 # ADR-001: Target architecture for the Wiki.js migration
 
-**Status:** Accepted · **Date:** 2026-12-05 · **Decider:** Jason Chau · **Related:** [7R assessment](../assessment/7r-assessment.md), [ADR-002](002-cutover.md), [backlog](../backlog/w1-issues.md)
+**Status:** Accepted · **Date:** 2026-12-05 · **Decider:** Jason Chau · **Related:** [7R assessment](../assessment/7r-assessment.md), [ADR-002](002-cutover.md), [Amendment 2: restore drill](001-amendment-2-restore-drill.md), [backlog](../backlog/w1-issues.md)
 
 ## Context
 TechHealth's knowledge base (see [`docs/assessment/7r-assessment.md`](../assessment/7r-assessment.md)) is being replatformed from a single EC2 host to managed AWS services. Requirements: IaC, auditability, network security, reproducible environments, under 5 minutes of cutover downtime, and a low budget with per-session teardown. No PHI is stored, but the design follows HIPAA-eligible patterns.
@@ -16,13 +16,13 @@ TechHealth's knowledge base (see [`docs/assessment/7r-assessment.md`](../assessm
 | Legacy host | EC2 running docker-compose (Wiki.js, Postgres, Caddy). Caddy terminates TLS with Let's Encrypt: the **staging** CA in dev, **production** for the rehearsal and video |
 | Compute | ECS Fargate service running Wiki.js (pinned image tag in ECR); Service Auto Scaling, target tracking on CPU; variable `min_tasks` (1 in dev, 2 for rehearsal/video), max 3 |
 | Load balancing | Internet-facing ALB at origin name `origin-wiki.chaujason.dev` (regional ACM cert), HTTPS between CloudFront and the ALB |
-| Data | RDS PostgreSQL, **Single-AZ** `db.t4g.micro`, encrypted with AWS managed keys, automated backups via AWS Backup |
+| Data | RDS PostgreSQL, **Single-AZ** `db.t4g.micro`, encrypted with AWS managed keys; on-demand AWS Backup job for the weekly restore drill ([Amendment 2](001-amendment-2-restore-drill.md)) |
 | Migration | DMS replication instance (smallest size), full load + CDC from legacy Postgres |
 | Edge | `wiki.chaujason.dev` served by CloudFront (ACM cert in us-east-1) + AWS WAF managed rule groups. Cutover per [ADR-002](002-cutover.md): Route 53 weighted records, TTL 60 s, traffic mode A |
 | Secrets | Secrets Manager for DB credentials, injected into the task definition |
 | Encryption | AWS managed keys (`aws/rds`, `aws/s3`, `aws/secretsmanager`, `aws/backup`).¹ |
 | Access | SSM Session Manager only; no SSH keys, no port 22 |
-| Audit/Ops | CloudTrail (management events) to a locked-down bucket, CloudWatch logs, alarms and dashboard, AWS Backup plan for RDS |
+| Audit/Ops | CloudTrail (management events) to a locked-down bucket, CloudWatch logs, alarms and dashboard, weekly RDS restore drill via AWS Backup ([Amendment 2](001-amendment-2-restore-drill.md)) |
 | Tagging | `project=wikijs-aws-migration`, `env`, `owner` on every resource |
 | Seed data | 25 synthetic pages (clinical SOPs, IT runbooks, HIPAA training policy, onboarding, on-call), loaded by an idempotent loader. No real names, patients or PHI; every page carries a "SYNTHETIC — TechHealth Inc. (fictional)" banner |
 
@@ -55,7 +55,7 @@ Terraform roots, each with its own state:
 
 `make down` destroys legacy and target only, never foundation.
 
-**No overnight RDS snapshots.** Rebuild = seed loader + DMS run, which doubles as the rehearsal.
+**No overnight RDS snapshots; weekly restore drill per [Amendment 2](001-amendment-2-restore-drill.md).** Rebuild = seed loader + DMS run, which doubles as the rehearsal.
 
 ## Consequences
 - ✅ No public compute or DB; every API call is audited; full rebuild from code.
