@@ -93,6 +93,16 @@ run "security_group" {
     error_message = "Postgres must be open to the target data subnets (DMS) only."
   }
 
+  # EC2 rejects other characters at apply time only (an apostrophe broke the first live apply).
+  assert {
+    condition = alltrue([for d in concat(
+      [aws_security_group.host.description, aws_vpc_security_group_egress_rule.https.description],
+      [for r in aws_vpc_security_group_ingress_rule.web : r.description],
+      [for r in aws_vpc_security_group_ingress_rule.postgres_from_dms : r.description],
+    ) : can(regex("^[a-zA-Z0-9. _:/()#,@\\[\\]+=&;{}!$*-]{0,255}$", d))])
+    error_message = "Security group descriptions may only use a-zA-Z0-9. _-:/()#,@[]+=&;{}!$* (EC2)."
+  }
+
   assert {
     condition     = aws_vpc_security_group_egress_rule.https.from_port == 443 && aws_vpc_security_group_egress_rule.https.to_port == 443
     error_message = "Egress must be HTTPS only."
