@@ -14,7 +14,7 @@
 ## What I'd change
 
 ## Setup (one time)
-Prerequisites: Terraform >= 1.10, AWS CLI authenticated to the account, `make`.
+Prerequisites: Terraform >= 1.11, AWS CLI authenticated to the account, `make`, [`crane`](https://github.com/google/go-containerregistry/tree/main/cmd/crane) (`brew install crane`), Node.js >= 20 and Python 3 (for `make test`). Docker (for example Colima) only to rerun the Wiki.js spike.
 
 1. **Domain.** Register `chaujason.dev` by hand in Route 53. The registrar creates the hosted zone; Terraform imports it into `infra/foundation` and never creates or destroys it.
 2. **Account budget.** The account-wide $50 alert ("My Monthly Cost Budget") is kept outside Terraform. `make foundation-plan` fails if it is missing.
@@ -24,6 +24,10 @@ Prerequisites: Terraform >= 1.10, AWS CLI authenticated to the account, `make`.
 6. **Activate the `project` cost allocation tag** in Billing → Cost allocation tags once it appears (after the first tagged resources exist). It takes up to 24 hours. Until then the $5 VPC endpoint budget, which filters on that tag, shows $0.
 
 7. **CI (one time, after the foundation applies the plan role).** In GitHub → Settings → Secrets and variables → Actions, set the repository variables `AWS_PLAN_ROLE_ARN` (`terraform -chdir=infra/foundation output -raw github_plan_role_arn`), `STATE_BUCKET`, `HOSTED_ZONE_ID`, and the secret `ALERT_EMAIL`. PRs then run fmt/validate/tflint/checkov/guards/tests and post a foundation plan comment. CI never applies.
+8. **Mirror the Wiki.js image.** `make mirror-image` copies the pinned image (`WIKIJS_TAG`/`WIKIJS_DIGEST` in the Makefile, linux/arm64) into the foundation ECR repo; Fargate has no NAT, so it can't pull from Docker Hub. Run it again only when the pin changes (rerun `scripts/wikijs-spike/run.sh` first; notes in `docs/notes/wikijs-spike.md`).
+
+## Per session
+`make target-up` (add `MIN_TASKS=2` for the rehearsal or video) applies the network, the data layer, runs the one-off `db-bootstrap` task (it creates the Wiki.js DB role; rerun it alone with `make db-bootstrap`), then the compute layer, which waits until the tasks are healthy. `make down` destroys everything per session; foundation and the mirrored image stay.
 
 ## Stacks
 | Stack | State | Lifecycle |

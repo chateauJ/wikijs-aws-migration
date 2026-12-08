@@ -42,5 +42,8 @@ Local Docker, every container on an `internal` network (no route out). `graph.re
   - (c) Leave it online: two failed jobs per task at boot and then daily, logged as errors (an alarm on error logs would need to ignore them).
 - **Setup mode is exposed on an empty DB: accepted.** `/healthz` stays the health check (200 in setup mode too); the guard is that the target takes no traffic until DMS has loaded legacy's data. Whoever reaches the setup page first creates the admin. In #7 only CloudFront plus the secret header can reach the ALB, and CloudFront arrives in #8, so this is safe for now. The #9 order (start once → scale to 0 → DMS) already does that, as long as the CloudFront record keeps weight 0 until the cutover.
 
+## ECR scan of the mirrored image (2026-12-07)
+Basic scan on push: **9 critical, 40 high**, 11 medium, 2 low. All the critical findings are Alpine OS packages in the upstream base image: curl 8.22.0-r0 (7 CVEs), zlib 1.3.2-r0, brotli 1.2.0-r1. Wiki.js doesn't run curl, and Node bundles its own zlib. The task has no internet egress, and only CloudFront plus WAF (#8) reaches it, so exposure is limited, but the findings are real. Fixing them means either a newer upstream 2.x tag or a derived image (`apk upgrade`), which turns "mirror" into "build". **Open decision for Jason.**
+
 ## Not covered here (checked live at the #7 "done when")
 Fargate itself, the real RDS certificate chain and endpoint hostname, the app SG's silent drop (versus the sink), and the VPC endpoint image pull.
