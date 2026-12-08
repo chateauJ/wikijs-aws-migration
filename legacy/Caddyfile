@@ -1,0 +1,10 @@
+# Legacy TLS edge (Issue #3). ACME_CA is Let's Encrypt staging in dev and production for the
+# rehearsal and video (ADR-001); each CA's certificates live in their own folder under /data.
+{
+	acme_ca {$ACME_CA}
+}
+
+{$SITE_HOST} {
+	encode gzip
+	reverse_proxy wiki:3000
+}

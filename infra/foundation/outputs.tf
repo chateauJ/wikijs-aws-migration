@@ -37,3 +37,8 @@ output "github_plan_role_arn" {
   description = "Set as the AWS_PLAN_ROLE_ARN repository variable for the PR workflow."
   value       = aws_iam_role.github_plan.arn
 }
+
+output "caddy_bucket" {
+  description = "Persistent store for the legacy host's Caddy data dir (Issue #3)."
+  value       = aws_s3_bucket.caddy.id
+}

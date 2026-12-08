@@ -1,0 +1,131 @@
+#!/bin/bash
+# Legacy host bootstrap (Issue #3), rendered by infra/legacy/host.tf. Log: /var/log/legacy-bootstrap.log
+# Installs docker + the compose plugin, writes legacy/ to /opt/legacy, fetches the DB
+# passwords, and enables three units:
+#   caddy-certs.service       pulls Caddy's data dir from S3 at boot, pushes it at shutdown
+#   caddy-certs-push.timer    pushes it every 10 minutes too (a first certificate is never lost)
+#   legacy.service            docker compose up (after the pull), compose stop at shutdown
+set -euo pipefail
+exec > >(tee -a /var/log/legacy-bootstrap.log) 2>&1
+echo "legacy-bootstrap: start $(date -u +%FT%TZ)"
+
+retry() { local n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 30 ] && return 1; sleep 10; done; }
+
+# --- docker + compose (the plugin is pinned by release and checksum) ---------
+retry dnf install -y docker jq
+systemctl enable --now docker
+retry curl -fsSL -o /tmp/docker-compose \
+  "https://github.com/docker/compose/releases/download/${compose_version}/docker-compose-linux-aarch64"
+echo "${compose_sha256}  /tmp/docker-compose" | sha256sum -c -
+install -D -m 755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+rm -f /tmp/docker-compose
+
+# --- the stack (files from legacy/ in the repo) ------------------------------
+install -d -m 755 /opt/legacy /opt/legacy/initdb /opt/legacy/caddy-data
+install -d -m 700 /opt/legacy/postgres
+
+cat > /opt/legacy/docker-compose.yml <<'LEGACY_EOF'
+${compose_file}
+LEGACY_EOF
+
+cat > /opt/legacy/Caddyfile <<'LEGACY_EOF'
+${caddyfile}
+LEGACY_EOF
+
+cat > /opt/legacy/initdb/20-dms-user.sh <<'LEGACY_EOF'
+${initdb_dms}
+LEGACY_EOF
+chmod 755 /opt/legacy/initdb/20-dms-user.sh
+
+cat > /opt/legacy/postgres/pg_hba.conf <<'LEGACY_EOF'
+${pg_hba}
+LEGACY_EOF
+
+# Self-signed server certificate: DMS connects with sslmode=require (encrypted in transit).
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=legacy-postgres" \
+  -keyout /opt/legacy/postgres/server.key -out /opt/legacy/postgres/server.crt 2>/dev/null
+
+# --- passwords (Secrets Manager, via the instance role) ----------------------
+password() {
+  aws secretsmanager get-secret-value --region "${region}" --secret-id "$1" \
+    --query SecretString --output text | jq -er .password
+}
+# Plain assignments, so a failed fetch stops the boot (set -e) instead of writing an empty value.
+wiki_db_password=$(retry password '${wikijs_secret}')
+dms_password=$(retry password '${dms_secret}')
+umask 077
+{
+  echo "WIKI_DB_PASSWORD=$wiki_db_password"
+  echo "DMS_PASSWORD=$dms_password"
+  echo "SITE_HOST=${site_host}"
+  echo "ACME_CA=${acme_ca}"
+} > /opt/legacy/.env
+umask 022
+
+# --- systemd units -----------------------------------------------------------
+cat > /etc/systemd/system/caddy-certs.service <<'LEGACY_EOF'
+[Unit]
+Description=Caddy data dir <-> S3 (pull at boot, push at shutdown)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=AWS_REGION=${region}
+ExecStart=/usr/bin/aws s3 sync --only-show-errors s3://${caddy_bucket}/caddy/ /opt/legacy/caddy-data/
+ExecStop=/usr/bin/aws s3 sync --only-show-errors /opt/legacy/caddy-data/ s3://${caddy_bucket}/caddy/
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+LEGACY_EOF
+
+cat > /etc/systemd/system/caddy-certs-push.service <<'LEGACY_EOF'
+[Unit]
+Description=Push Caddy's data dir to S3
+After=caddy-certs.service
+
+[Service]
+Type=oneshot
+Environment=AWS_REGION=${region}
+ExecStart=/usr/bin/aws s3 sync --only-show-errors /opt/legacy/caddy-data/ s3://${caddy_bucket}/caddy/
+LEGACY_EOF
+
+cat > /etc/systemd/system/caddy-certs-push.timer <<'LEGACY_EOF'
+[Unit]
+Description=Push Caddy's data dir to S3 every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target
+LEGACY_EOF
+
+# Ordered after caddy-certs, so at shutdown Caddy stops before the final push.
+cat > /etc/systemd/system/legacy.service <<'LEGACY_EOF'
+[Unit]
+Description=Legacy Wiki.js stack (docker compose)
+Requires=docker.service caddy-certs.service
+After=docker.service caddy-certs.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/legacy
+ExecStart=/usr/bin/docker compose up -d
+ExecStop=/usr/bin/docker compose stop
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target
+LEGACY_EOF
+
+systemctl daemon-reload
+retry systemctl start caddy-certs.service
+systemctl enable caddy-certs.service caddy-certs-push.timer legacy.service
+systemctl start caddy-certs-push.timer
+retry systemctl start legacy.service
+echo "legacy-bootstrap: done $(date -u +%FT%TZ)"
