@@ -163,12 +163,17 @@ mirror-image:
 # (ADR-001). Destroy reads skip_final_snapshot from state, so it is applied to the DB first.
 SNAPSHOT ?= 0
 
+# Terraform only deregisters ECS task definitions (they stay INACTIVE). After compute or data
+# is destroyed, their revisions are deleted too, so sessions leave nothing behind.
+# (--family-prefix matches a family name exactly, so each family is listed.)
+TASK_FAMILIES := wikijs wikijs-db-bootstrap
+
 down:
 	@for s in $(DOWN_STACKS); do \
 	  case "$$s" in *foundation*|*bootstrap*) \
 	    echo "ERROR: refusing to destroy persistent stack '$$s'" >&2; exit 1;; esac; \
 	done
-	@destroyed=0; \
+	@destroyed=0; purge_taskdefs=0; \
 	for s in $(DOWN_STACKS); do \
 	  ls "$$s"/*.tf >/dev/null 2>&1 || continue; \
 	  $(TF) -chdir="$$s" init -input=false -backend-config=$(BACKEND) >/dev/null || exit 1; \
@@ -184,7 +189,21 @@ down:
 	  echo "down: destroying $$s"; \
 	  $(TF) -chdir="$$s" destroy -input=false -auto-approve || exit 1; \
 	  destroyed=$$((destroyed + 1)); \
+	  case "$$s" in */target/compute|*/target/data) purge_taskdefs=1;; esac; \
 	done; \
+	if [ $$purge_taskdefs -eq 1 ]; then \
+	  arns=""; \
+	  for fam in $(TASK_FAMILIES); do \
+	    arns="$$arns $$($(AWS) ecs list-task-definitions --status INACTIVE --family-prefix $$fam \
+	      --query taskDefinitionArns --output text)" || exit 1; \
+	  done; \
+	  arns=$$(echo $$arns | tr ' ' '\n' | grep -v '^None$$' | tr '\n' ' '); \
+	  if [ -n "$${arns// /}" ]; then \
+	    echo "down: deleting $$(echo $$arns | wc -w | tr -d ' ') inactive wikijs task definition revision(s)"; \
+	    printf '%s\n' $$arns | xargs -n 10 $(AWS) ecs delete-task-definitions --output text \
+	      --query 'failures[]' --task-definitions >/dev/null || exit 1; \
+	  fi; \
+	fi; \
 	if [ $$destroyed -eq 0 ]; then echo "down: nothing to destroy (foundation is persistent and untouched)"; \
 	else echo "down: destroyed $$destroyed stack(s); foundation untouched"; fi
 
