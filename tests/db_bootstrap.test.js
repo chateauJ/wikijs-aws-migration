@@ -62,7 +62,7 @@ const ENV = {
   DB_PASS: 'app-pw'
 }
 
-function fakePg (roleExists) {
+function fakePg (roleExists, hasSettings = false) {
   const clients = []
   class Client {
     constructor (config) { this.config = config; this.sql = []; this.ended = false; clients.push(this) }
@@ -77,7 +77,7 @@ function fakePg (roleExists) {
         return { rowCount: roleExists ? 1 : 0, rows: [] }
       }
       if (sql === 'SHOW server_version') return { rows: [{ server_version: '16.13' }] }
-      if (sql.startsWith('SELECT current_user')) return { rows: [{ role: 'wikijs', owner: 'wikijs', ssl: true }] }
+      if (sql.startsWith('SELECT current_user')) return { rows: [{ role: 'wikijs', owner: 'wikijs', ssl: true, has_settings: hasSettings }] }
       return { rowCount: 0, rows: [] }
     }
   }
@@ -92,7 +92,8 @@ test('main runs the role SQL as master, then logs in as the app over verified TL
     role_created: true,
     database_owner: 'wikijs',
     app_login_tls: true,
-    server_version: '16.13'
+    server_version: '16.13',
+    offline_mode: 'skipped: no settings table yet (Wiki.js has not booted on this DB)'
   })
   const [master, app] = pg.clients
   assert.strictEqual(master.config.user, 'master')
@@ -114,6 +115,17 @@ test('main alters an existing role and reports role_created false', async () => 
   assert.strictEqual(result.role_created, false)
   assert.ok(pg.clients[0].sql.some((s) => s.startsWith('ALTER ROLE "wikijs"')))
   assert.strictEqual(pg.clients[0].config.port, 6543)
+})
+
+test('main turns on offline mode as the app login once the settings table exists', async () => {
+  const pg = fakePg(true, true)
+  const result = await bootstrap.main(ENV, pg)
+  assert.strictEqual(result.offline_mode, 'set')
+  const [master, app] = pg.clients
+  assert.ok(app.sql.includes(bootstrap.OFFLINE_SQL), 'upsert runs on the app connection')
+  assert.ok(!master.sql.includes(bootstrap.OFFLINE_SQL), 'not as master')
+  assert.match(bootstrap.OFFLINE_SQL, /'offline', '\{"v": true\}'/)
+  assert.match(bootstrap.OFFLINE_SQL, /ON CONFLICT \(key\) DO UPDATE/)
 })
 
 test('main closes the master connection when a statement fails', async () => {

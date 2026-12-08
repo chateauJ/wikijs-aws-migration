@@ -1,5 +1,9 @@
 # Offline unit tests: mock providers, no AWS calls. Run with `make test`.
 
+variables {
+  wikijs_digest = "sha256:024eb003b62eb57001bac7d69abb3ee4ee2e7006141f620115a7a933c6acacca"
+}
+
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "111122223333" }
@@ -26,8 +30,11 @@ mock_provider "aws" {
   mock_resource "aws_secretsmanager_secret" {
     defaults = { arn = "arn:aws:secretsmanager:us-west-2:111122223333:secret:wikijs/db/app-test" }
   }
-  mock_resource "aws_lambda_invocation" {
-    defaults = { result = "{\"role\":\"wikijs\",\"app_login_tls\":true}" }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = { arn = "arn:aws:logs:us-west-2:111122223333:log-group:/ecs/test" }
+  }
+  mock_resource "aws_ecs_task_definition" {
+    defaults = { arn = "arn:aws:ecs:us-west-2:111122223333:task-definition/wikijs-db-bootstrap:1" }
   }
 }
 
@@ -44,6 +51,15 @@ override_data {
         dms       = "sg-dms"
         endpoints = "sg-endpoints"
       }
+    }
+  }
+}
+
+override_data {
+  target = data.terraform_remote_state.foundation
+  values = {
+    outputs = {
+      ecr_repository_url = "111122223333.dkr.ecr.us-west-2.amazonaws.com/wikijs"
     }
   }
 }
@@ -100,40 +116,85 @@ run "app_secret" {
   }
 }
 
-run "bootstrap_lambda" {
+run "app_password_write_only" {
+  command = apply
+
+  assert {
+    condition     = aws_secretsmanager_secret_version.app.secret_string_wo == null && aws_secretsmanager_secret_version.app.secret_string_wo_version == 1
+    error_message = "The app password must be a write-only value (never in state), versioned by app_password_version."
+  }
+}
+
+run "bootstrap_task" {
   command = apply
 
   assert {
     condition = (
-      toset(one(aws_lambda_function.db_bootstrap.vpc_config).subnet_ids) == toset(["subnet-app-a", "subnet-app-b"]) &&
-      toset(one(aws_lambda_function.db_bootstrap.vpc_config).security_group_ids) == toset(["sg-app"])
+      aws_ecs_task_definition.bootstrap.requires_compatibilities == toset(["FARGATE"]) &&
+      aws_ecs_task_definition.bootstrap.network_mode == "awsvpc" &&
+      aws_ecs_task_definition.bootstrap.runtime_platform[0].cpu_architecture == "ARM64" &&
+      aws_ecs_task_definition.bootstrap.task_role_arn == null
+    )
+    error_message = "db-bootstrap must be an ARM64 Fargate task with no task role (the script makes no AWS calls)."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.bootstrap.container_definitions)[0].image ==
+      "111122223333.dkr.ecr.us-west-2.amazonaws.com/wikijs@sha256:024eb003b62eb57001bac7d69abb3ee4ee2e7006141f620115a7a933c6acacca"
+    )
+    error_message = "db-bootstrap must run the mirrored image pinned by digest."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.bootstrap.container_definitions)[0].entryPoint == ["node"] &&
+      jsondecode(aws_ecs_task_definition.bootstrap.container_definitions)[0].command == ["-e", file("db-bootstrap.js")] &&
+      jsondecode(aws_ecs_task_definition.bootstrap.container_definitions)[0].workingDirectory == "/wiki"
+    )
+    error_message = "db-bootstrap must run db-bootstrap.js with `node -e` from /wiki (the image's pg driver)."
+  }
+
+  assert {
+    condition = (
+      { for s in jsondecode(aws_ecs_task_definition.bootstrap.container_definitions)[0].secrets : s.name => s.valueFrom } == {
+        MASTER_USER = "arn:aws:secretsmanager:us-west-2:111122223333:secret:rds!db-test:username::"
+        MASTER_PASS = "arn:aws:secretsmanager:us-west-2:111122223333:secret:rds!db-test:password::"
+        DB_USER     = "arn:aws:secretsmanager:us-west-2:111122223333:secret:wikijs/db/app-test:username::"
+        DB_PASS     = "arn:aws:secretsmanager:us-west-2:111122223333:secret:wikijs/db/app-test:password::"
+      }
+    )
+    error_message = "ECS must inject the master and app credentials from their secrets (no secret values in the task definition)."
+  }
+
+  assert {
+    condition = (
+      { for e in jsondecode(aws_ecs_task_definition.bootstrap.container_definitions)[0].environment : e.name => e.value }["DB_SSL_CA"] == output.db_ca_cert &&
+      startswith(output.db_ca_cert, "MII") && !strcontains(output.db_ca_cert, "-") && !strcontains(output.db_ca_cert, "\n")
+    )
+    error_message = "DB_SSL_CA must be the bare base64 body of the RDS CA root."
+  }
+
+  assert {
+    condition     = aws_db_instance.main.ca_cert_identifier == "rds-ca-rsa2048-g1"
+    error_message = "The instance's CA must be pinned to the one whose root the tasks verify against."
+  }
+
+  assert {
+    condition = (
+      output.db_bootstrap.subnets == ["subnet-app-a", "subnet-app-b"] &&
+      output.db_bootstrap.security_groups == ["sg-app"] &&
+      output.db_bootstrap.cluster == "wikijs"
     )
     error_message = "db-bootstrap must run in the app subnets with the app SG (it proves the app path to RDS)."
   }
 
   assert {
-    condition = (
-      aws_lambda_function.db_bootstrap.environment[0].variables["MASTER_SECRET_ARN"] == aws_db_instance.main.master_user_secret[0].secret_arn &&
-      aws_lambda_function.db_bootstrap.environment[0].variables["APP_SECRET_ARN"] == aws_secretsmanager_secret.app.arn &&
-      aws_lambda_function.db_bootstrap.environment[0].variables["APP_USERNAME"] == "wikijs"
-    )
-    error_message = "db-bootstrap must get the master and app secret ARNs and the app username."
-  }
-
-  assert {
     condition = alltrue([
-      for s in data.aws_iam_policy_document.bootstrap.statement :
-      s.sid == "GeneratePassword" ? s.actions == toset(["secretsmanager:GetRandomPassword"]) : !contains(s.resources, "*")
+      for s in data.aws_iam_policy_document.bootstrap_execution.statement :
+      s.sid == "EcrAuth" ? s.actions == toset(["ecr:GetAuthorizationToken"]) : !contains(s.resources, "*")
     ])
-    error_message = "Only GetRandomPassword (no resource-level permissions) may use Resource \"*\"."
-  }
-
-  assert {
-    condition = (
-      aws_lambda_invocation.db_bootstrap.triggers["db_resource_id"] == "db-TESTRESOURCEID" &&
-      output.db_bootstrap_result.role == "wikijs"
-    )
-    error_message = "The bootstrap must re-run when the DB is replaced, and its result must be exposed."
+    error_message = "Only ecr:GetAuthorizationToken (no resource-level permissions) may use Resource \"*\"."
   }
 }
 

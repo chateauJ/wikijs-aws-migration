@@ -13,8 +13,24 @@ data "terraform_remote_state" "network" {
   }
 }
 
+data "terraform_remote_state" "foundation" {
+  backend = "s3"
+  config = {
+    bucket = "wikijs-aws-migration-tfstate-${data.aws_caller_identity.current.account_id}"
+    key    = "foundation/terraform.tfstate"
+    region = var.region
+  }
+}
+
 locals {
-  network = data.terraform_remote_state.network.outputs
+  network    = data.terraform_remote_state.network.outputs
+  foundation = data.terraform_remote_state.foundation.outputs
+
+  # The CA that signs the instance's certificate (pinned below), and its us-west-2 root from
+  # https://truststore.pki.rds.amazonaws.com/us-west-2/us-west-2-bundle.pem (SHA-256
+  # 86:E2:2F:41:...:4A:BE). Wiki.js's DB_SSL_CA takes one certificate's base64 body.
+  rds_ca_identifier = "rds-ca-rsa2048-g1"
+  rds_ca_body       = replace(file("${path.module}/rds-ca/us-west-2-${local.rds_ca_identifier}.pem"), "/-----[A-Z ]+-----|\\s/", "")
 }
 
 resource "aws_db_subnet_group" "main" {
@@ -50,7 +66,8 @@ resource "aws_db_instance" "main" {
   db_subnet_group_name   = aws_db_subnet_group.main.name
   vpc_security_group_ids = [local.network.security_group_ids.rds]
   publicly_accessible    = false
-  multi_az               = false # ADR-001: single-AZ is the dev/demo trade-off
+  multi_az               = false                   # ADR-001: single-AZ is the dev/demo trade-off
+  ca_cert_identifier     = local.rds_ca_identifier # must match the CA the tasks verify against
 
   # Weekly restore drill (ADR-001 Amendment 2, #22): `make restore-drill` applies with
   # -var restore_snapshot_identifier=<recovery point ARN>. The attribute forces replacement,

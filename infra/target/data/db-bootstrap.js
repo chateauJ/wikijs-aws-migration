@@ -13,6 +13,11 @@
 //   MASTER_USER, MASTER_PASS   RDS-managed master secret (username, password keys)
 //   DB_USER, DB_PASS           app secret (username, password keys)
 // Prints one JSON line with no secret values; exits non-zero on any failure.
+//
+// Also turns on Wiki.js offline mode (no calls to graph.requarks.io, which the app SG blocks).
+// The image has no env setting for it, only a `settings` row, and that table exists only
+// after Wiki.js's first boot; DMS (#9) replaces it with legacy's copy, so the #9 post-load
+// SQL sets it too (docs/notes/wikijs-spike.md, decision accepted 2026-12-07).
 
 'use strict'
 
@@ -25,6 +30,11 @@ function caPem (body) {
   if (!b64) throw new Error('DB_SSL_CA is empty: refusing to connect without verifying the server certificate')
   return '-----BEGIN CERTIFICATE-----\n' + b64.match(/.{1,64}/g).join('\n') + '\n-----END CERTIFICATE-----\n'
 }
+
+// Upsert run as the app login, which owns the Wiki.js tables. Wiki.js reads it at start.
+const OFFLINE_SQL =
+  `INSERT INTO settings (key, value, "updatedAt") VALUES ('offline', '{"v": true}', now()) ` +
+  'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = EXCLUDED."updatedAt"'
 
 // SQL run as the master user. `esc` provides escapeIdentifier/escapeLiteral (pg.Client).
 function roleStatements (esc, appUser, password, dbName, exists) {
@@ -72,13 +82,20 @@ async function main (env, pg) {
   // Prove the app login itself works, over TLS, through the app security group.
   const app = new pg.Client({ ...base, user: env.DB_USER, password: env.DB_PASS })
   await app.connect()
-  let row
+  let row, offline
   try {
     row = (await app.query(
-      'SELECT current_user AS role, pg_get_userbyid(d.datdba) AS owner, s.ssl ' +
+      'SELECT current_user AS role, pg_get_userbyid(d.datdba) AS owner, s.ssl, ' +
+      "to_regclass('public.settings') IS NOT NULL AS has_settings " +
       'FROM pg_database d, pg_stat_ssl s ' +
       'WHERE d.datname = current_database() AND s.pid = pg_backend_pid()'
     )).rows[0]
+    if (row.has_settings) {
+      await app.query(OFFLINE_SQL)
+      offline = 'set'
+    } else {
+      offline = 'skipped: no settings table yet (Wiki.js has not booted on this DB)'
+    }
   } finally {
     await app.end()
   }
@@ -88,12 +105,13 @@ async function main (env, pg) {
     role_created: !exists,
     database_owner: row.owner,
     app_login_tls: row.ssl,
-    server_version: serverVersion
+    server_version: serverVersion,
+    offline_mode: offline
   }
 }
 
 if (process.env.DB_BOOTSTRAP_TEST === '1') {
-  module.exports = { caPem, roleStatements, required, main } // tests/db_bootstrap.test.js
+  module.exports = { caPem, roleStatements, required, main, OFFLINE_SQL } // tests/db_bootstrap.test.js
 } else {
   // `node -e` (the ECS command, run from /wiki so `pg` resolves to the image's driver).
   main(process.env, require('pg'))
