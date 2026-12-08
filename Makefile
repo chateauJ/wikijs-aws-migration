@@ -105,6 +105,25 @@ foundation-up: foundation-plan
 
 ## --- Per-session stacks ----------------------------------------------------
 
+# Legacy "on-prem" host (#3). LETSENCRYPT=production for the rehearsal and video (ADR-001);
+# staging otherwise, so rebuilds never touch production rate limits. Caddy's certificates
+# persist in the foundation's caddy bucket. Ends by waiting for the site to answer over TLS.
+LETSENCRYPT ?= staging
+
+legacy-up: backend check-account-budget
+	@account=$$($(AWS) sts get-caller-identity --query Account --output text) || exit 1; \
+	$(AWS) s3api head-bucket --bucket "wikijs-aws-migration-caddy-$$account" >/dev/null 2>&1 || \
+	  { echo "ERROR: the caddy bucket is missing; run 'make foundation-up' first (#3 adds it)." >&2; exit 1; }
+	$(TF) -chdir=$(LEGACY) init -input=false -backend-config=$(BACKEND)
+	$(TF) -chdir=$(LEGACY) plan -input=false -out=legacy.tfplan -var "acme_ca=$(LETSENCRYPT)"
+	@if [ "$(AUTO_APPROVE)" != "1" ]; then \
+	  read -r -p "Apply this legacy plan? [y/N] " ans; [ "$$ans" = "y" ] || { echo "aborted"; exit 1; }; \
+	fi
+	$(TF) -chdir=$(LEGACY) apply -input=false legacy.tfplan
+	@rm -f $(LEGACY)/legacy.tfplan
+	@SITE_HOST=wiki.$(DOMAIN) ACME_CA=$(LETSENCRYPT) \
+	  PUBLIC_IP=$$($(TF) -chdir=$(LEGACY) output -raw public_ip) ./scripts/legacy-wait.sh
+
 # Network (#5), data (#6), the db-bootstrap task, then compute (#7); edge and dms join in #8-#9.
 # Peers with the legacy VPC when the legacy stack is up (its `vpc_id` output, #3).
 # ENDPOINT_AZ_COUNT=2 for demo day; ECS_EXEC=1 adds the ssm endpoints and ECS Exec;
@@ -232,6 +251,8 @@ test:
 	node --test tests/*.test.js
 	./tests/mirror_image_test.sh
 	./tests/db_bootstrap_task_test.sh
+	./tests/legacy_test.sh
+	./tests/legacy_wait_test.sh
 
 # Optional: needs infracost and INFRACOST_API_KEY.
 cost:
@@ -242,7 +263,6 @@ cost:
 
 ## --- Later issues (stubs) ----------------------------------------------------
 
-legacy-up:      ; @echo "legacy-up: not implemented yet (#3)" >&2; exit 1
 seed:           ; @echo "seed: not implemented yet (#4)" >&2; exit 1
 migrate-start:  ; @echo "migrate-start: not implemented yet (#9)" >&2; exit 1
 migrate-status: ; @echo "migrate-status: not implemented yet (#9)" >&2; exit 1

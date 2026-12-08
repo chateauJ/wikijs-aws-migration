@@ -1,0 +1,77 @@
+# Legacy "on-prem" Wiki.js (Issue #3, ADR-001 as-is state): one host, docker-compose,
+# Wiki.js + Postgres + Caddy. Installed to /opt/legacy by infra/legacy's user data, which writes
+# .env (passwords from Secrets Manager, SITE_HOST, ACME_CA) and the files under ./postgres.
+# Images are pinned by their linux/arm64 digest (the host is a t4g); the tag is for humans.
+name: legacy
+
+services:
+  db:
+    # Major version = RDS target major (16), so DMS full load + CDC needs no conversion.
+    image: postgres:16.16-alpine@sha256:ddc1c45d23db7f0702f5a2727e28f24cbb75746f625c8c5083a190e50cf01740
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: wiki
+      POSTGRES_USER: wikijs # as-is: the app owns the instance (it is the superuser)
+      POSTGRES_PASSWORD: ${WIKI_DB_PASSWORD:?}
+      DMS_PASSWORD: ${DMS_PASSWORD:?} # read once by initdb/20-dms-user.sh
+    # Postgres insists the key is 0600 and owned by its user, so copy the mounted files first.
+    # Logical decoding (wal_level=logical, slots, senders) is what DMS CDC reads (Issue #9).
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        install -o postgres -g postgres -m 600 /config/server.key /tmp/server.key &&
+        install -o postgres -g postgres -m 644 /config/server.crt /config/pg_hba.conf /tmp/ &&
+        exec docker-entrypoint.sh postgres
+        -c ssl=on -c ssl_cert_file=/tmp/server.crt -c ssl_key_file=/tmp/server.key
+        -c hba_file=/tmp/pg_hba.conf
+        -c wal_level=logical -c max_replication_slots=10 -c max_wal_senders=10
+        -c wal_sender_timeout=60s
+    # Published for DMS only; the legacy SG admits 5432 from the target's data subnets alone,
+    # and pg_hba.conf admits them over TLS as the dms role alone.
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres:/config:ro
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "wikijs", "-d", "wiki"]
+      interval: 5s
+      retries: 30
+
+  wiki:
+    # Same release as the target (Makefile WIKIJS_TAG), so the migration is a pure replatform.
+    image: requarks/wiki:2.5.315@sha256:024eb003b62eb57001bac7d69abb3ee4ee2e7006141f620115a7a933c6acacca
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DB_TYPE: postgres
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: wiki
+      DB_USER: wikijs
+      DB_PASS: ${WIKI_DB_PASSWORD:?}
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:9ee998103a2bc0d4392bbe9738b4069da1562d6920b3cd8088cfd098a8270120
+    restart: unless-stopped
+    depends_on: [wiki]
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_HOST: ${SITE_HOST:?}
+      ACME_CA: ${ACME_CA:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-data:/data # synced with S3 by caddy-certs.service (survives rebuilds)
+      - caddy-config:/config
+
+volumes:
+  pgdata:
+  caddy-config:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24 # pg_hba.conf admits the wikijs role from this subnet only
