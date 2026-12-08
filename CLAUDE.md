@@ -19,7 +19,7 @@ Progress: see docs/journey.md. When I say "wrap up," or before a session ends, r
 ## Project facts (see docs/adr/001-target-architecture.md, docs/adr/002-cutover.md, docs/assessment/7r-assessment.md, docs/backlog/w1-issues.md)
 - 7R decision: Replatform. Legacy: docker-compose Wiki.js + Postgres + Caddy on one EC2 host (Let's Encrypt staging in dev, production for rehearsal/video).
 - Domain `chaujason.dev`: hosted zone is imported, never created. Edge: `wiki.chaujason.dev` via CloudFront (ACM us-east-1); ALB origin `origin-wiki.chaujason.dev`. Cutover per ADR-002: Route 53 weighted, TTL 60, mode A.
-- Layout: `infra/bootstrap`, `infra/foundation`, `infra/legacy`, `infra/target/*`, separate state per layer. Foundation (persistent): state bucket, ECR, CloudTrail (mgmt events, locked-down bucket), hosted zone (imported), ACM certs, Backup vault, SNS topic, DMS roles. `make down` never touches foundation.
+- Layout: `infra/bootstrap`, `infra/foundation`, `infra/legacy`, `infra/target/*`, separate state per layer. Foundation (persistent): state bucket, ECR, CloudTrail (mgmt events, locked-down bucket), hosted zone (imported), ACM certs, Backup vault, SNS topic, DMS roles, Caddy cert bucket (legacy TLS, survives rebuilds). `make down` never touches foundation.
 - Private subnets for Fargate, RDS and DMS; VPC endpoints instead of NAT; no SSH, SSM only.
 - Security group chain: CloudFront prefix list -> ALB:443 -> Fargate:3000 -> RDS:5432.
 - Encryption: AWS managed keys (customer-managed KMS is the production recommendation). RDS single-AZ is a dev/demo trade-off.

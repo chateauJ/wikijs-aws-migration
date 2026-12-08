@@ -124,6 +124,43 @@ run "cloudtrail" {
   }
 }
 
+run "caddy_bucket" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket.caddy.bucket == "wikijs-aws-migration-caddy-123456789012"
+    error_message = "Caddy bucket name must be per-account and match infra/legacy's IAM policy."
+  }
+
+  assert {
+    condition = alltrue([
+      aws_s3_bucket_public_access_block.caddy.block_public_acls,
+      aws_s3_bucket_public_access_block.caddy.block_public_policy,
+      aws_s3_bucket_public_access_block.caddy.ignore_public_acls,
+      aws_s3_bucket_public_access_block.caddy.restrict_public_buckets,
+    ])
+    error_message = "Caddy bucket holds private keys: it must block all public access."
+  }
+
+  assert {
+    condition     = aws_s3_bucket_versioning.caddy.versioning_configuration[0].status == "Enabled"
+    error_message = "Caddy bucket must be versioned, so a bad sync can be rolled back."
+  }
+
+  assert {
+    condition = (
+      data.aws_iam_policy_document.caddy_bucket.statement[0].effect == "Deny" &&
+      tolist(data.aws_iam_policy_document.caddy_bucket.statement[0].condition)[0].variable == "aws:SecureTransport"
+    )
+    error_message = "Caddy bucket policy must deny non-TLS access."
+  }
+
+  assert {
+    condition     = length(aws_s3_bucket_lifecycle_configuration.caddy.rule[0].expiration) == 0
+    error_message = "Current Caddy objects (the certificates) must never expire."
+  }
+}
+
 run "endpoint_budget" {
   command = plan
 

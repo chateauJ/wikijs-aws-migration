@@ -49,7 +49,7 @@ flowchart LR
 ## Lifecycle and layout
 Terraform roots, each with its own state:
 - `infra/bootstrap`: the remote-state S3 bucket. Its own state is created locally, then migrated into that bucket.
-- `infra/foundation` (persistent, a few dollars a month at most): state bucket, ECR repository, CloudTrail and its locked-down log bucket, the **imported** Route 53 hosted zone (Terraform never creates it), ACM certificates, AWS Backup vault, SNS alerts topic, DMS service roles.
+- `infra/foundation` (persistent, a few dollars a month at most): state bucket, ECR repository, CloudTrail and its locked-down log bucket, the **imported** Route 53 hosted zone (Terraform never creates it), ACM certificates, AWS Backup vault, SNS alerts topic, DMS service roles, and the private bucket that keeps the legacy host's Caddy certificates across rebuilds (Issue #3).
 - `infra/legacy` (destroyed per session): legacy VPC, EC2 host, Elastic IP, `legacy` weighted record.
 - `infra/target/{network,data,compute,edge,dms}` (destroyed per session): VPC, endpoints, RDS, ECS/ALB, CloudFront/WAF, DMS.
 
@@ -73,9 +73,9 @@ Terraform roots, each with its own state:
 | Fargate (1–2 small tasks) | 0.03–0.05 |
 | RDS db.t4g.micro | 0.02 |
 | DMS (smallest instance) | 0.02 |
-| Legacy EC2 t3.small (+ public IPv4) | 0.03 |
+| Legacy EC2 t4g.small (+ public IPv4) | 0.02 |
 | WAF (prorated ACL + rules) | 0.01 |
-| **Total** | **≈ 0.22–0.25** |
+| **Total** | **≈ 0.21–0.24** |
 
 **Budget:** VPC endpoint spend ≤ $5/month; W1 total ≈ $8–9 (about 6 hours a day for 6 days); an account-level AWS Budgets alert at $50. Running 24/7 would be about $170/month, which is why per-session teardown is mandatory.
 
