@@ -118,3 +118,20 @@ Next step: Start Issue #8 (edge), as in the previous entry.
 Open decisions (Jason's to make): the carried-over list in the previous entry, minus the Session Manager item (resolved).
 Resume/LinkedIn material earned: none new (the SSM-only admin access is now proven live end to end).
 Spend so far (AWS/API, if known): unknown (the legacy host was up about 5 more minutes; nothing per-session is running)
+
+## HANDOFF — 2026-12-07 · Week 1 · wikijs-aws-migration
+Done: Issue #8 (edge) in PR #28 (`feat/8-edge`, Closes #8), opened and not yet merged.
+- **`infra/target/edge`, applied by `make target-up` after compute.**
+  - CloudFront: origin `origin-wiki` over HTTPS only, sending `X-Origin-Verify`; the default behavior is uncached and forwards everything the viewer sent except Host; `/_assets/*` is cached (Wiki.js serves it with max-age 7d, checked in the pinned image); alias `wiki.chaujason.dev` on the us-east-1 cert; managed security headers; IPv6 off.
+  - WAF (CLOUDFRONT scope, us-east-1): a per-IP rate limit (2000 per 5 min) plus the AWS managed Common, KnownBadInputs and SQLi groups; the three body rules that block page saves are set to Count.
+  - Route 53: weighted alias `aws` → CloudFront at weight 0, with no AAAA record.
+  - WAF and CloudFront logs go to us-east-1 CloudWatch Logs for 7 days, with cookie and Authorization redacted.
+  - `make edge-check` runs the done-when.
+- **Accepted (Jason):** the SQLi rule group (added because the done-when is a SQLi query string), 5 new checkov skips in `cloudfront.tf`, and the managed CloudFront policy IDs hard-coded (mock providers can't set `id` on the lookup data sources).
+- **Tests:** 8 tftest runs and `tests/edge_check_test.sh`; `make fmt validate test` green; checkov 0 failed locally; mutation-checked.
+- **Live check:** `make legacy-up` 2m40s; `make target-up` 18m40s (distribution 3m04s). `make edge-check` passed all three: 200 through CloudFront, SQLi 403 (`SQLi_QUERYARGUMENTS`), and 4 name servers x 10 queries returned only legacy. The target showed Wiki.js Setup, `/_assets` went Miss then Hit, the ALB refused direct connections, and the WAF logs showed the cookie and Authorization as `REDACTED`.
+- **Teardown:** `make down` took 14 min (distribution destroy 3m19s) for 107 resources across 5 stacks; nothing was left behind (checked directly; the tagging API still lists stale ARNs). The two other CloudFront distributions in the account belong to cloudcart.
+Next step: Merge PR #28 once CI is green, then start Issue #9 (DMS) per the previous entry's notes: `CaptureDDLs=false`, source from legacy outputs with sslmode=require, and the post-load SQL upserting `offline = {"v": true}`.
+Open decisions (Jason's to make): carried over: image CVEs before production; SNAPSHOT=1 live proof; delete the stale bootstrap `terraform.tfstate.migrated-to-s3`; laptop CLI default region us-west-1 outside make; tagging the target VPC's default route table/NACL; the checkov skip baseline review (now including #8's CKV_AWS_86/310/305/374, CKV2_AWS_32/47); the plan role's dependence on cloudcart's OIDC provider; CKV_AWS_300.
+Resume/LinkedIn material earned: Put CloudFront and AWS WAF (managed Common, KnownBadInputs and SQLi rule groups, plus a per-IP rate limit) in front of an ECS Fargate service whose ALB accepts only CloudFront's prefix list and a secret origin header. Static assets are cached at the edge and dynamic paths are not. Added a weight-0 Route 53 weighted record staged for a DNS cutover, proven not to leak by querying every authoritative name server. A scripted done-when check covers all three conditions. WAF and CloudFront logs keep cookies and Authorization out. [MEASURE: edge cache hit ratio under load; WAF false positives on real page edits]
+Spend so far (AWS/API, if known): unknown (legacy and target with edge were up about 50 minutes this session, not measured; nothing per-session is running; only the persistent foundation is up)
