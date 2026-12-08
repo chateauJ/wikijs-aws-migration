@@ -12,6 +12,7 @@ FOUNDATION := infra/foundation
 NETWORK    := infra/target/network
 DATA       := infra/target/data
 COMPUTE    := infra/target/compute
+EDGE       := infra/target/edge
 LEGACY     := infra/legacy
 BACKEND    := $(CURDIR)/backend.hcl
 AWS        ?= aws
@@ -42,13 +43,13 @@ ACCOUNT_BUDGET ?= My Monthly Cost Budget
 TF_STACKS = $(BOOTSTRAP) $(FOUNDATION) $(patsubst %/,%,$(sort $(dir $(wildcard infra/legacy/*.tf infra/target/*/*.tf))))
 
 .PHONY: help bootstrap backend check-account-budget foundation-plan foundation-up down \
-        db-bootstrap \
+        db-bootstrap edge-check \
         fmt validate test cost legacy-up target-up seed mirror-image \
         migrate-start migrate-status migrate-stop cutover rollback
 
 help:
 	@echo "Persistent:  bootstrap foundation-plan foundation-up"
-	@echo "Per session: legacy-up target-up down"
+	@echo "Per session: legacy-up target-up edge-check down"
 	@echo "Data:        seed mirror-image migrate-start migrate-status migrate-stop"
 	@echo "Cutover:     cutover rollback"
 	@echo "Checks:      fmt validate test cost"
@@ -124,7 +125,8 @@ legacy-up: backend check-account-budget
 	@SITE_HOST=wiki.$(DOMAIN) ACME_CA=$(LETSENCRYPT) \
 	  PUBLIC_IP=$$($(TF) -chdir=$(LEGACY) output -raw public_ip) ./scripts/legacy-wait.sh
 
-# Network (#5), data (#6), the db-bootstrap task, then compute (#7); edge and dms join in #8-#9.
+# Network (#5), data (#6), the db-bootstrap task, compute (#7), then edge (#8: CloudFront, WAF,
+# and the `aws` weighted record at weight 0); dms joins in #9.
 # Peers with the legacy VPC when the legacy stack is up (its `vpc_id` output, #3).
 # ENDPOINT_AZ_COUNT=2 for demo day; ECS_EXEC=1 adds the ssm endpoints and ECS Exec;
 # MIN_TASKS=2 for the rehearsal and video (ADR-001).
@@ -165,6 +167,21 @@ target-up: backend check-account-budget
 	fi
 	$(TF) -chdir=$(COMPUTE) apply -input=false compute.tfplan
 	@rm -f $(COMPUTE)/compute.tfplan
+	$(TF) -chdir=$(EDGE) init -input=false -backend-config=$(BACKEND)
+	$(TF) -chdir=$(EDGE) plan -input=false -out=edge.tfplan
+	@if [ "$(AUTO_APPROVE)" != "1" ]; then \
+	  read -r -p "Apply this edge plan? [y/N] " ans; [ "$$ans" = "y" ] || { echo "aborted"; exit 1; }; \
+	fi
+	$(TF) -chdir=$(EDGE) apply -input=false edge.tfplan
+	@rm -f $(EDGE)/edge.tfplan
+
+# Issue #8 done-when against the live stacks: the target answers through CloudFront, WAF
+# blocks a SQLi query string, and public DNS still resolves only to legacy (needs legacy up).
+edge-check:
+	@cf=$$($(TF) -chdir=$(EDGE) output -raw distribution_domain_name) || exit 1; \
+	legacy_ip=$$($(TF) -chdir=$(LEGACY) output -raw public_ip) || \
+	  { echo "ERROR: legacy is not up; the DNS check needs its public_ip (make legacy-up)." >&2; exit 1; }; \
+	SITE_HOST=wiki.$(DOMAIN) DOMAIN=$(DOMAIN) CF_DOMAIN=$$cf LEGACY_IP=$$legacy_ip ./scripts/edge-check.sh
 
 # One-off Fargate task (#7): creates/updates the Wiki.js DB role over verified TLS and proves
 # the app SG path; sets offline mode once Wiki.js has created its schema. Safe to re-run.
@@ -253,6 +270,7 @@ test:
 	./tests/db_bootstrap_task_test.sh
 	./tests/legacy_test.sh
 	./tests/legacy_wait_test.sh
+	./tests/edge_check_test.sh
 
 # Optional: needs infracost and INFRACOST_API_KEY.
 cost:

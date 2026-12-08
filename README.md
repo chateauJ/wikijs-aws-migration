@@ -27,7 +27,7 @@ Prerequisites: Terraform >= 1.11, AWS CLI authenticated to the account, `make`, 
 8. **Mirror the Wiki.js image.** `make mirror-image` copies the pinned image (`WIKIJS_TAG`/`WIKIJS_DIGEST` in the Makefile, linux/arm64) into the foundation ECR repo; Fargate has no NAT, so it can't pull from Docker Hub. Run it again only when the pin changes (rerun `scripts/wikijs-spike/run.sh` first; notes in `docs/notes/wikijs-spike.md`).
 
 ## Per session
-`make target-up` (add `MIN_TASKS=2` for the rehearsal or video) applies the network, the data layer, runs the one-off `db-bootstrap` task (it creates the Wiki.js DB role; rerun it alone with `make db-bootstrap`), then the compute layer, which waits until the tasks are healthy. `make down` destroys everything per session; foundation and the mirrored image stay.
+`make target-up` (add `MIN_TASKS=2` for the rehearsal or video) applies the network, the data layer, runs the one-off `db-bootstrap` task (it creates the Wiki.js DB role; rerun it alone with `make db-bootstrap`), then the compute layer, which waits until the tasks are healthy, and last the edge layer: CloudFront + WAF, and the `aws` weighted record at weight 0, so public DNS still answers with legacy only. With legacy up too, `make edge-check` proves the edge: the target answers through CloudFront, a SQLi query string gets a 403, and every authoritative name server returns only the legacy IP. `make down` destroys everything per session; foundation and the mirrored image stay.
 
 ## Stacks
 | Stack | State | Lifecycle |

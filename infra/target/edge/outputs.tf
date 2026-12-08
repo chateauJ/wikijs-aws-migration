@@ -1,0 +1,18 @@
+output "distribution_domain_name" {
+  description = "For the #8 check: curl https://wiki.<domain> --connect-to ::<this>."
+  value       = aws_cloudfront_distribution.wiki.domain_name
+}
+
+output "distribution_id" {
+  description = "For cache invalidations and the cutover (#10)."
+  value       = aws_cloudfront_distribution.wiki.id
+}
+
+output "web_acl_arn" {
+  value = aws_wafv2_web_acl.edge.arn
+}
+
+output "aws_record" {
+  description = "The `aws` weighted record (#10 changes its weight)."
+  value       = { fqdn = aws_route53_record.aws.fqdn, set_identifier = aws_route53_record.aws.set_identifier, weight = var.aws_weight }
+}
