@@ -82,3 +82,32 @@ Open decisions (Jason's to make):
 - Carried over: whether to prove `make down SNAPSHOT=1` live; delete `~/sprint/wikijs-aws-migration/infra/bootstrap/terraform.tfstate.migrated-to-s3`; the laptop AWS CLI default region is still us-west-1 outside make; whether to adopt the VPC's main route table and default NACL so they carry the `project` tag; review the checkov skip baseline (#7 added skips with reasons); the plan role's dependence on cloudcart's GitHub OIDC provider; whether to fix CKV_AWS_300.
 Resume/LinkedIn material earned: Ran Wiki.js on ECS Fargate (ARM64) in private subnets with no NAT gateway, behind an ALB that only CloudFront can reach (prefix list plus a secret origin header), with CPU autoscaling and CloudWatch alarms. Before building, de-risked the platform with a reproducible container spike that proved offline operation, certificate-verified TLS to PostgreSQL and multi-instance cache consistency (HA on vs. off). Replaced a VPC Lambda with a one-off Fargate task, cutting network teardown from about 21 minutes to 2m12s. Kept the DB password out of Terraform state with write-only arguments. Mirrored the container image to ECR pinned by digest. Self-healing verified live: a stopped task was replaced and healthy in 82 s with no loss of service. [MEASURE: cutover downtime, p95 latency under load, CDC lag]
 Spend so far (AWS/API, if known): unknown (target network + data + compute were up once for about 35 minutes for the live check, then destroyed; ECR image about 172 MB, about $0.02/month; foundation live since 2026-12-05)
+
+## HANDOFF — 2026-12-07 · Week 1 · wikijs-aws-migration
+Done: Merged PRs #25 and #26 (Issue #7 closed). Built and merged Issue #3 (legacy environment) in PR #27, Issue #3 closed.
+- **Foundation:** added a persistent, private `caddy` S3 bucket for the legacy host's Let's Encrypt data (Jason chose foundation over a state-bucket prefix). Applied with `make foundation-up`: 7 added, 0 changed. ADR-001 and CLAUDE.md list it, and the ADR-001 cost row is now t4g.small.
+- **`infra/legacy`:**
+  - One-subnet VPC (10.10.0.0/16).
+  - t4g.small AL2023 host: IMDSv2 only, encrypted gp3, no key pair, no port 22.
+  - Elastic IP on a pre-created ENI.
+  - Weighted record `legacy` (weight 100, TTL 60).
+  - Write-only DB secrets for `wikijs` and `dms`.
+- **`legacy/` compose stack:** Wiki.js 2.5.315, Postgres 16.16 and Caddy 2.11.9, all pinned by arm64 digest.
+  - Postgres runs `wal_level=logical`.
+  - The `dms` role has LOGIN REPLICATION and pg_read_all_data, and connects over TLS only, from the target data subnets only.
+- **Cert sync:** Caddy's data dir syncs with S3 at boot, every 10 min and at shutdown.
+- **`make legacy-up`:** applies and then waits for HTTPS. `LETSENCRYPT=production` for the rehearsal and video; staging by default.
+- **Tests:** 9 legacy tftest runs, a new foundation run, `tests/legacy_test.sh` and `tests/legacy_wait_test.sh`. Checkov: 0 failed.
+- **Live check:**
+  - The first apply failed on an apostrophe in an SG description (fixed, and a test now catches it).
+  - From scratch, `make legacy-up` took 2m40s; HTTPS answered 107 s after the apply.
+  - SSM shows the host Online; on-host checks ran via Run Command.
+  - No SG rule covers port 22.
+  - The shutdown push saved the cert to S3, and the next deploy served the same cert serial (no re-issue).
+  - `make down` took about 54 s and left nothing behind.
+Next step: Start Issue #8 (edge: CloudFront + WAF, the `aws` weighted record at weight 0, sending the `X-Origin-Verify` header to origin-wiki.chaujason.dev). Then #9 (DMS), which must set `CaptureDDLs=false` (the `dms` role isn't a superuser) and uses legacy outputs `db_host`, `db_port`, `db_name` and `dms_secret_arn`, with sslmode=require (the legacy server cert is self-signed).
+Open decisions (Jason's to make):
+- Install the Session Manager plugin: `brew install --cask session-manager-plugin` needs sudo, so run it in your own terminal. Then prove `aws ssm start-session` live on the next `make legacy-up` (the issue's last unchecked item).
+- Carried over: revisit the Wiki.js image CVEs before production; whether to prove `make down SNAPSHOT=1` live; delete `~/sprint/wikijs-aws-migration/infra/bootstrap/terraform.tfstate.migrated-to-s3`; the laptop AWS CLI default region is us-west-1 outside make; whether to adopt the target VPC's main route table and default NACL so they carry the `project` tag; review the checkov skip baseline (#3 added CKV_AWS_260 and CKV_AWS_126 with reasons); the plan role's dependence on cloudcart's GitHub OIDC provider; whether to fix CKV_AWS_300.
+Resume/LinkedIn material earned: Built a reproducible "on-prem" source environment in Terraform: a docker-compose Wiki.js + PostgreSQL 16 + Caddy host on Graviton EC2, reachable for admin only through SSM (no SSH, no key pair, IMDSv2 only). It deploys from scratch to a TLS-serving site in 2m40s and tears down in under a minute. PostgreSQL is prepared for DMS change data capture (logical decoding, a least-privilege replication role, TLS-only access from the migration subnets), verified locally by decoding a live change through a logical slot. TLS certificates persist across teardowns via S3, so rebuilds reuse the same certificate instead of re-issuing (verified by serial number), which avoids Let's Encrypt rate limits. Passwords are generated as write-only values that never enter Terraform state. [MEASURE: DMS full-load time and CDC lag from this source]
+Spend so far (AWS/API, if known): unknown (the legacy host was up about 20 minutes in total across two deploys this session, not measured; the caddy bucket holds a few KB; foundation live since 2026-12-05; nothing per-session is running)
