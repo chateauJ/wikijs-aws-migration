@@ -22,6 +22,13 @@ LOCAL_BACKEND_OVERRIDE := $(BOOTSTRAP)/local_backend_override.tf
 # `make down` order: target layers in reverse dependency order, then legacy.
 DOWN_STACKS ?= infra/target/dms infra/target/edge infra/target/compute infra/target/data infra/target/network infra/legacy
 
+# Pinned Wiki.js image (#7). The digest is the linux/arm64 image of the tag, the one
+# scripts/wikijs-spike/run.sh tested. Change both together, and re-run the spike first.
+WIKIJS_TAG      ?= 2.5.315
+WIKIJS_DIGEST   ?= sha256:024eb003b62eb57001bac7d69abb3ee4ee2e7006141f620115a7a933c6acacca
+WIKIJS_PLATFORM ?= linux/arm64
+CRANE           ?= crane
+
 # The account-wide $50 alert lives outside Terraform (see README).
 ACCOUNT_BUDGET ?= My Monthly Cost Budget
 
@@ -126,6 +133,11 @@ target-up: backend check-account-budget
 db-bootstrap-build:
 	@python3 $(DATA)/lambda/build.py
 
+# Copies the pinned image into the foundation ECR repo (tasks have no NAT). Idempotent.
+mirror-image:
+	@WIKIJS_TAG=$(WIKIJS_TAG) WIKIJS_DIGEST=$(WIKIJS_DIGEST) WIKIJS_PLATFORM=$(WIKIJS_PLATFORM) \
+	  REGION=$(REGION) AWS="$(AWS)" CRANE="$(CRANE)" ./scripts/mirror-image.sh
+
 ## --- Per-session teardown ----------------------------------------------------
 
 # SNAPSHOT=1 keeps a final RDS snapshot (wikijs-final-<UTC timestamp>); default is none
@@ -180,6 +192,8 @@ test: db-bootstrap-build
 	./tests/ci_guards_test.sh
 	./tests/bootstrap_test.sh
 	python3 tests/db_bootstrap_test.py
+	node --test tests/*.test.js
+	./tests/mirror_image_test.sh
 
 # Optional: needs infracost and INFRACOST_API_KEY.
 cost:
@@ -192,7 +206,6 @@ cost:
 
 legacy-up:      ; @echo "legacy-up: not implemented yet (#3)" >&2; exit 1
 seed:           ; @echo "seed: not implemented yet (#4)" >&2; exit 1
-mirror-image:   ; @echo "mirror-image: not implemented yet (#7)" >&2; exit 1
 migrate-start:  ; @echo "migrate-start: not implemented yet (#9)" >&2; exit 1
 migrate-status: ; @echo "migrate-status: not implemented yet (#9)" >&2; exit 1
 migrate-stop:   ; @echo "migrate-stop: not implemented yet (#9)" >&2; exit 1

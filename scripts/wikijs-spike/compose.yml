@@ -1,0 +1,91 @@
+# Issue #7 spike: Wiki.js with no internet egress, TLS to Postgres, HA mode with 2 instances.
+# Run with ./run.sh (it generates the certs and sets the variables below). Nothing is published
+# to the host: every container sits on an `internal` network, so the only way out is to the
+# sink, which stands in for an egress rule that silently drops (the app SG in AWS).
+name: wikijs-spike
+
+x-wiki: &wiki
+  image: requarks/wiki:${WIKI_TAG:?}
+  depends_on:
+    db: { condition: service_healthy }
+  environment: &wiki-env
+    DB_TYPE: postgres
+    DB_HOST: db
+    DB_PORT: "5432"
+    DB_NAME: wiki
+    DB_USER: wikijs
+    DB_PASS: spike-app-password
+    DB_SSL_CA: ${DB_SSL_CA:?}
+    HA_ACTIVE: ${HA_ACTIVE:-true}
+  extra_hosts:
+    - "graph.requarks.io:172.30.0.250"
+  # The image declares a VOLUME here; tmpfs keeps the spike from leaving anonymous volumes.
+  # (The page render cache is /wiki/data/cache, on each container's own disk: that is
+  # what HA mode keeps consistent between instances.)
+  tmpfs: [/wiki/data/content]
+  networks: [spike]
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: spike-superuser-password
+    # Postgres insists the key is 0600 and owned by its user, so copy the mounted files first.
+    # pg_hba allows hostssl only, like RDS with rds.force_ssl=1 (the default from PG 15).
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        install -o postgres -g postgres -m 600 /certs/server.key /tmp/server.key &&
+        install -o postgres -g postgres -m 644 /certs/server.crt /certs/pg_hba.conf /tmp/ &&
+        exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.crt
+        -c ssl_key_file=/tmp/server.key -c hba_file=/tmp/pg_hba.conf
+    volumes:
+      - ${CERTS_DIR:?}:/certs:ro
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+    networks: [spike]
+
+  # Accepts TCP on 443 and never answers: the worst case for an outbound call.
+  sink:
+    image: requarks/wiki:${WIKI_TAG:?}
+    entrypoint: ["node", "-e", "require('net').createServer(() => {}).listen(443)"]
+    networks:
+      spike: { ipv4_address: 172.30.0.250 }
+
+  wiki1: *wiki
+  wiki2: *wiki
+
+  # One-off task, run the way ECS will: `node -e <script>` from /wiki with the image's pg.
+  bootstrap:
+    image: requarks/wiki:${WIKI_TAG:?}
+    profiles: [tools]
+    working_dir: /wiki
+    entrypoint: ["sh", "-c", 'exec node -e "$$(cat /spike/db-bootstrap.js)"']
+    environment:
+      <<: *wiki-env
+      DB_SSL_CA: ${BOOTSTRAP_CA:-${DB_SSL_CA}}
+      MASTER_USER: rdsmaster
+      MASTER_PASS: spike-master-password
+    volumes:
+      - ../../infra/target/data/db-bootstrap.js:/spike/db-bootstrap.js:ro
+    networks: [spike]
+
+  probe:
+    image: requarks/wiki:${WIKI_TAG:?}
+    profiles: [tools]
+    entrypoint: ["node", "/spike/probe.js"]
+    volumes:
+      - ./probe.js:/spike/probe.js:ro
+    networks: [spike]
+
+networks:
+  spike:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
