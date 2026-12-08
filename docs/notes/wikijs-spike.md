@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-07 · **Image:** `requarks/wiki:2.5.315`, linux/arm64 `sha256:024eb003…acacca` (pinned in the Makefile) · **Reproduce:** `./scripts/wikijs-spike/run.sh` (Docker/Colima, about 3 minutes, no AWS)
 
-**Verdict:** the pinned image runs on Fargate as designed: no internet egress, a certificate-verified TLS connection to Postgres 16, and 2+ tasks with `HA_ACTIVE=true`. Its own Node `pg` driver can run the DB bootstrap, so the Lambda can go. Two things need a decision before the compute layer: how to turn on offline mode, and how to handle setup mode on an empty DB (see "Decisions needed").
+**Verdict:** the pinned image runs on Fargate as designed: no internet egress, a certificate-verified TLS connection to Postgres 16, and 2+ tasks with `HA_ACTIVE=true`. Its own Node `pg` driver can run the DB bootstrap, so the Lambda can go. Two decisions came out of it, both accepted: offline mode is set by a `settings` row, and setup mode on an empty DB is handled by never sending traffic before DMS has loaded legacy's data (see "Decisions").
 
 ## Setup
 Local Docker, every container on an `internal` network (no route out). `graph.requarks.io` resolves to a sink that accepts TCP on 443 and never answers: worse than the app security group, which drops the packets. Postgres 16 accepts `hostssl` only (like RDS with `rds.force_ssl=1`), with a server cert from a private CA for host `db`. The master role is not a superuser and has CREATEROLE + CREATEDB, as on RDS. The script fails unless every check below holds.
@@ -35,12 +35,12 @@ Local Docker, every container on an `internal` network (no route out). `graph.re
 3. **Health check:** ALB on `/healthz`, matcher 200, with a 60 s grace period. It passes in setup mode too, so first boot won't crash-loop. But a healthy target doesn't prove setup is done.
 4. **db-bootstrap as a one-off task:** proven with the image's `pg`. `infra/target/data/db-bootstrap.js` is the port of the Lambda. ECS injects the master and app secrets as env vars, so the script makes no AWS calls.
 
-## Decisions needed (Jason)
-- **Offline mode.** The image can't turn it on from env, and the setting has to be a `settings` row that exists only after Wiki.js creates its schema. DMS (#9, `TRUNCATE_BEFORE_LOAD`) then replaces that table with legacy's copy. Options:
-  - **(a) Recommended:** the post-load SQL in #9 (next to the sequence reset) upserts `offline = {"v": true}`, and db-bootstrap also upserts it when the `settings` table exists. Tasks pick it up at their next start.
+## Decisions (accepted by Jason, 2026-12-07)
+- **Offline mode: option (a) accepted.** The image can't turn it on from env, and the setting has to be a `settings` row that exists only after Wiki.js creates its schema. DMS (#9, `TRUNCATE_BEFORE_LOAD`) then replaces that table with legacy's copy. Options:
+  - **(a) Chosen:** the post-load SQL in #9 (next to the sequence reset) upserts `offline = {"v": true}`, and db-bootstrap also upserts it when the `settings` table exists. Tasks pick it up at their next start.
   - (b) Build a derived image whose `config.yml` sets `offline: true`. This turns "mirror" into "build", so ECR no longer holds the exact upstream digest.
   - (c) Leave it online: two failed jobs per task at boot and then daily, logged as errors (an alarm on error logs would need to ignore them).
-- **Setup mode is exposed on an empty DB.** Whoever reaches the setup page first creates the admin. In #7 only CloudFront plus the secret header can reach the ALB, and CloudFront arrives in #8, so this is safe for now. For #8/#9, make sure the target never takes traffic before DMS has loaded legacy's data. The #9 order (start once → scale to 0 → DMS) already does that, as long as the CloudFront record keeps weight 0 until the cutover.
+- **Setup mode is exposed on an empty DB: accepted.** `/healthz` stays the health check (200 in setup mode too); the guard is that the target takes no traffic until DMS has loaded legacy's data. Whoever reaches the setup page first creates the admin. In #7 only CloudFront plus the secret header can reach the ALB, and CloudFront arrives in #8, so this is safe for now. The #9 order (start once → scale to 0 → DMS) already does that, as long as the CloudFront record keeps weight 0 until the cutover.
 
 ## Not covered here (checked live at the #7 "done when")
 Fargate itself, the real RDS certificate chain and endpoint hostname, the app SG's silent drop (versus the sink), and the VPC endpoint image pull.
