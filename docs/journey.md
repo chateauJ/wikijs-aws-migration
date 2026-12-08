@@ -53,3 +53,32 @@ Next step: Start Issue #7 (compute): mirror the Wiki.js image, run the offline/H
 Open decisions (Jason's to make): whether to prove `make down SNAPSHOT=1` live (covered offline only); carried over: delete `~/sprint/wikijs-aws-migration/infra/bootstrap/terraform.tfstate.migrated-to-s3`; the AWS CLI default region on this laptop is us-west-1 (set `AWS_REGION=us-west-2` or change the profile); whether to adopt the VPC's main route table and default NACL so they carry the `project` tag; review the 13-item checkov skip baseline; the plan role's dependence on cloudcart's GitHub OIDC provider; whether to fix CKV_AWS_300.
 Resume/LinkedIn material earned: Built a private RDS PostgreSQL 16 data layer in Terraform: RDS-managed master secret, and an app password generated inside Secrets Manager so it never enters Terraform state. An in-VPC bootstrap function creates a least-privilege DB role and proves the app-to-database path over certificate-verified TLS on every apply. Lambda package is deterministic and hash-pinned. Teardown verified to leave no snapshots, backups, secrets or ENIs. Codified a backup restore path for a weekly HIPAA-style restore drill (ADR amendment + tested Terraform variable). [MEASURE: restore drill DB recovery time, service recovery time, recovery point]
 Spend so far (AWS/API, if known): unknown (network + data layers were up once this session for about 40 minutes, not measured; everything per-session is destroyed; foundation live since 2026-12-05)
+
+## HANDOFF — 2026-12-07 · Week 1 · wikijs-aws-migration
+Done: Issue #7 (target compute), in two stacked PRs, both CI green and not yet merged.
+- **PR #25 (part 1):** Wiki.js offline/HA spike in local Docker (installed Colima, docker, docker-compose and crane with Homebrew). Pinned `requarks/wiki:2.5.315` (latest 2.x; 3.x is now stable but kept out per ADR-001) by its linux/arm64 digest. Results in `docs/notes/wikijs-spike.md`, rerun with `scripts/wikijs-spike/run.sh`:
+  - Runs with no egress; the two Graph jobs fail without crashing.
+  - TLS verification works through `DB_SSL_CA` (one CA body); a wrong CA is refused.
+  - HA mode propagates cache invalidation in 20–50 ms; with HA off the other instance serves stale pages.
+  - Offline mode can only be set by a `settings` row.
+  - `/healthz` returns 200 in setup mode.
+  - Also added `make mirror-image` (crane, copies by digest, refuses a moved tag or a different image at the tag) and mirrored the image to ECR.
+- **PR #26 (part 2, Closes #7):** `infra/target/compute`.
+  - ARM64 Fargate service, 0.5 vCPU / 1 GiB, `HA_ACTIVE`.
+  - ALB returns 403 unless the request has the `X-Origin-Verify` header; `origin-wiki` alias record.
+  - `min_tasks` 1–3, CPU target tracking at 60%.
+  - Four alarms to SNS: ALB 5xx, unhealthy hosts, RDS CPU, RDS free storage.
+  - The db-bootstrap Lambda is replaced by a one-off Fargate task (`make db-bootstrap`).
+  - App password is write-only (`secret_string_wo`); `required_version` >= 1.11.
+  - RDS CA pinned to `rds-ca-rsa2048-g1`.
+  - The ECS cluster lives in the data layer.
+  - `make down` now deletes INACTIVE task definitions.
+  - The Makefile exports `AWS_REGION`, which fixes the us-west-1 laptop default for make-run aws calls.
+- **Live check:** `make target-up MIN_TASKS=2` took 15.5 min; 2 healthy tasks, one in each AZ; bootstrap `app_login_tls: true` against RDS 16.13; a stopped task was replaced and healthy in 82 s; `make down` network destroy 2m12s (was about 21 min). Nothing was left behind.
+- **Decisions accepted:** offline mode is set by the #9 post-load SQL and by db-bootstrap. Setup mode is exposed on an empty DB, so the target takes no traffic until DMS loads legacy's data. The image is kept as-is despite its ECR scan (9 critical, all Alpine OS packages: curl, zlib, brotli; 40 high).
+Next step: Merge PR #25, then PR #26 (it retargets to main), then start Issue #3 (legacy): Postgres 16, `wal_level=logical`, a DMS user, and its weighted DNS record before #8 adds the `aws` record.
+Open decisions (Jason's to make):
+- Revisit the Wiki.js image CVEs before production or when a newer 2.x tag ships.
+- Carried over: whether to prove `make down SNAPSHOT=1` live; delete `~/sprint/wikijs-aws-migration/infra/bootstrap/terraform.tfstate.migrated-to-s3`; the laptop AWS CLI default region is still us-west-1 outside make; whether to adopt the VPC's main route table and default NACL so they carry the `project` tag; review the checkov skip baseline (#7 added skips with reasons); the plan role's dependence on cloudcart's GitHub OIDC provider; whether to fix CKV_AWS_300.
+Resume/LinkedIn material earned: Ran Wiki.js on ECS Fargate (ARM64) in private subnets with no NAT gateway, behind an ALB that only CloudFront can reach (prefix list plus a secret origin header), with CPU autoscaling and CloudWatch alarms. Before building, de-risked the platform with a reproducible container spike that proved offline operation, certificate-verified TLS to PostgreSQL and multi-instance cache consistency (HA on vs. off). Replaced a VPC Lambda with a one-off Fargate task, cutting network teardown from about 21 minutes to 2m12s. Kept the DB password out of Terraform state with write-only arguments. Mirrored the container image to ECR pinned by digest. Self-healing verified live: a stopped task was replaced and healthy in 82 s with no loss of service. [MEASURE: cutover downtime, p95 latency under load, CDC lag]
+Spend so far (AWS/API, if known): unknown (target network + data + compute were up once for about 35 minutes for the live check, then destroyed; ECR image about 172 MB, about $0.02/month; foundation live since 2026-12-05)
