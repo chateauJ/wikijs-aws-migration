@@ -8,7 +8,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/make-down-test.XXXXXX")
 
 cleanup() {
-  rm -f "$work/terraform" "$work/tf.log" \
+  rm -f "$work/terraform" "$work/aws" "$work/tf.log" \
         "$work/legacy/main.tf" "$work/legacy/.deployed" "$work/network/main.tf" \
         "$work/target/data/main.tf" "$work/target/data/.deployed"
   rmdir "$work/legacy" "$work/network" "$work/target/data" "$work/target" "$work" 2>/dev/null || true
@@ -30,9 +30,23 @@ FAKE
 chmod +x "$fake_tf"
 export TF_LOG_FILE="$log"
 
+# Fake aws for the task-definition cleanup. Like the real API, --family-prefix matches the
+# family exactly: one INACTIVE revision per family; calls go to the same log.
+fake_aws="$work/aws"
+cat > "$fake_aws" <<'FAKE'
+#!/usr/bin/env bash
+echo "aws $*" >> "$TF_LOG_FILE"
+if [[ "$*" == *"list-task-definitions"* ]]; then
+  fam=$(sed -n 's/.*--family-prefix \([^ ]*\).*/\1/p' <<<"$*")
+  printf 'arn:aws:ecs:us-west-2:1:task-definition/%s:1\n' "$fam"
+fi
+exit 0
+FAKE
+chmod +x "$fake_aws"
+
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
-mk() { make -s -C "$repo" TF="$fake_tf" "$@" 2>&1; }
+mk() { make -s -C "$repo" TF="$fake_tf" AWS="$fake_aws" "$@" 2>&1; }
 
 # 1. Guard: foundation or bootstrap in the down list aborts before any terraform call.
 for forbidden in infra/foundation infra/bootstrap; do
@@ -66,6 +80,7 @@ out=$(mk down DOWN_STACKS="$work/network $work/legacy")
 grep -q "destroyed 1 stack" <<<"$out" || fail "expected 1 destroyed, got: $out"
 grep -q -- "-chdir=$work/legacy destroy" "$log" || fail "legacy not destroyed"
 ! grep -q foundation "$log" || fail "foundation referenced"
+! grep -q "^aws " "$log" || fail "task definitions touched though no compute/data stack was destroyed"
 pass "deployed stack destroyed, foundation untouched"
 
 # 5. The default down list contains no persistent stack.
@@ -92,3 +107,17 @@ destroy_line=$(grep -n -- "-chdir=$work/target/data destroy" "$log" | cut -d: -f
 [[ -n "$apply_line" && -n "$destroy_line" && "$apply_line" -lt "$destroy_line" ]] \
   || fail "SNAPSHOT=1 must apply final_snapshot before destroy; log: $(cat "$log")"
 pass "SNAPSHOT=1 sets a timestamped final snapshot before destroy"
+
+# 8. After a data (or compute) destroy, the INACTIVE wikijs task definitions are deleted.
+: > "$log"
+out=$(mk down DOWN_STACKS="$work/target/data")
+grep -q "deleting 2 inactive wikijs task definition" <<<"$out" || fail "no cleanup message, got: $out"
+for fam in wikijs wikijs-db-bootstrap; do
+  grep -q "^aws ecs list-task-definitions --status INACTIVE --family-prefix $fam " "$log" || fail "did not list INACTIVE $fam revisions"
+done
+grep -q "^aws ecs delete-task-definitions .*--task-definitions arn:aws:ecs:us-west-2:1:task-definition/wikijs:1 arn:aws:ecs:us-west-2:1:task-definition/wikijs-db-bootstrap:1" "$log" \
+  || fail "delete call: $(grep '^aws' "$log")"
+destroy_line=$(grep -n -- "-chdir=$work/target/data destroy" "$log" | cut -d: -f1)
+list_line=$(grep -n "list-task-definitions" "$log" | head -1 | cut -d: -f1)
+[[ "$destroy_line" -lt "$list_line" ]] || fail "cleanup must run after the destroy"
+pass "inactive task definitions deleted after the data/compute destroy"

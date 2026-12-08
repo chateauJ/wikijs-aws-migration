@@ -25,7 +25,30 @@ output "app_secret_arn" {
   value       = aws_secretsmanager_secret.app.arn
 }
 
-output "db_bootstrap_result" {
-  description = "What the db-bootstrap Lambda reported (no secret values)."
-  value       = jsondecode(aws_lambda_invocation.db_bootstrap.result)
+output "db_ca_cert" {
+  description = "Base64 body of the RDS CA root the tasks verify against (Wiki.js DB_SSL_CA)."
+  value       = local.rds_ca_body
+}
+
+output "ecs_cluster_name" {
+  description = "Cluster for the db-bootstrap task and the Wiki.js service (#7)."
+  value       = aws_ecs_cluster.main.name
+}
+
+output "wikijs_image" {
+  description = "Mirrored image by digest (foundation ECR repo)."
+  value       = local.wikijs_image
+}
+
+output "db_bootstrap" {
+  description = "What `make db-bootstrap` needs to run the one-off task."
+  value = {
+    cluster         = aws_ecs_cluster.main.name
+    task_definition = aws_ecs_task_definition.bootstrap.arn
+    container       = "db-bootstrap"
+    subnets         = local.network.app_subnet_ids
+    security_groups = [local.network.security_group_ids.app]
+    log_group       = aws_cloudwatch_log_group.bootstrap.name
+    log_prefix      = "db-bootstrap"
+  }
 }

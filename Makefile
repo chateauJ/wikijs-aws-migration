@@ -11,6 +11,7 @@ BOOTSTRAP  := infra/bootstrap
 FOUNDATION := infra/foundation
 NETWORK    := infra/target/network
 DATA       := infra/target/data
+COMPUTE    := infra/target/compute
 LEGACY     := infra/legacy
 BACKEND    := $(CURDIR)/backend.hcl
 AWS        ?= aws
@@ -29,6 +30,11 @@ WIKIJS_DIGEST   ?= sha256:024eb003b62eb57001bac7d69abb3ee4ee2e7006141f620115a7a9
 WIKIJS_PLATFORM ?= linux/arm64
 CRANE           ?= crane
 
+# Every terraform/aws call made from here: the data layer needs the pin (even to destroy), and
+# aws calls must not fall back to a laptop's default region.
+export TF_VAR_wikijs_digest := $(WIKIJS_DIGEST)
+export AWS_REGION           := $(REGION)
+
 # The account-wide $50 alert lives outside Terraform (see README).
 ACCOUNT_BUDGET ?= My Monthly Cost Budget
 
@@ -36,7 +42,7 @@ ACCOUNT_BUDGET ?= My Monthly Cost Budget
 TF_STACKS = $(BOOTSTRAP) $(FOUNDATION) $(patsubst %/,%,$(sort $(dir $(wildcard infra/legacy/*.tf infra/target/*/*.tf))))
 
 .PHONY: help bootstrap backend check-account-budget foundation-plan foundation-up down \
-        db-bootstrap-build \
+        db-bootstrap \
         fmt validate test cost legacy-up target-up seed mirror-image \
         migrate-start migrate-status migrate-stop cutover rollback
 
@@ -99,13 +105,17 @@ foundation-up: foundation-plan
 
 ## --- Per-session stacks ----------------------------------------------------
 
-# Network (#5), then data (#6); compute, edge and dms join this target in #7-#9.
+# Network (#5), data (#6), the db-bootstrap task, then compute (#7); edge and dms join in #8-#9.
 # Peers with the legacy VPC when the legacy stack is up (its `vpc_id` output, #3).
-# ENDPOINT_AZ_COUNT=2 for demo day; ECS_EXEC=1 adds the ssm endpoints.
+# ENDPOINT_AZ_COUNT=2 for demo day; ECS_EXEC=1 adds the ssm endpoints and ECS Exec;
+# MIN_TASKS=2 for the rehearsal and video (ADR-001).
 ENDPOINT_AZ_COUNT ?= 1
 ECS_EXEC          ?= 0
+MIN_TASKS         ?= 1
 
 target-up: backend check-account-budget
+	@$(AWS) ecr describe-images --repository-name wikijs --image-ids imageDigest=$(WIKIJS_DIGEST) >/dev/null 2>&1 || \
+	  { echo "ERROR: wikijs@$(WIKIJS_DIGEST) is not in ECR; run 'make mirror-image' first." >&2; exit 1; }
 	@legacy_vpc=$$($(TF) -chdir=$(LEGACY) output -raw vpc_id 2>/dev/null || true); \
 	case "$$legacy_vpc" in vpc-*) echo "target-up: peering with legacy $$legacy_vpc";; \
 	  *) legacy_vpc=""; echo "target-up: legacy stack not up, skipping peering";; esac; \
@@ -119,7 +129,6 @@ target-up: backend check-account-budget
 	fi
 	$(TF) -chdir=$(NETWORK) apply -input=false network.tfplan
 	@rm -f $(NETWORK)/network.tfplan
-	@$(MAKE) --no-print-directory db-bootstrap-build
 	$(TF) -chdir=$(DATA) init -input=false -backend-config=$(BACKEND)
 	$(TF) -chdir=$(DATA) plan -input=false -out=data.tfplan
 	@if [ "$(AUTO_APPROVE)" != "1" ]; then \
@@ -127,11 +136,21 @@ target-up: backend check-account-budget
 	fi
 	$(TF) -chdir=$(DATA) apply -input=false data.tfplan
 	@rm -f $(DATA)/data.tfplan
-	@$(TF) -chdir=$(DATA) output -json db_bootstrap_result
+	@$(MAKE) --no-print-directory db-bootstrap
+	@exec_flag=false; [ "$(ECS_EXEC)" = "1" ] && exec_flag=true; \
+	$(TF) -chdir=$(COMPUTE) init -input=false -backend-config=$(BACKEND) && \
+	$(TF) -chdir=$(COMPUTE) plan -input=false -out=compute.tfplan \
+	  -var "min_tasks=$(MIN_TASKS)" -var "enable_ecs_exec=$$exec_flag"
+	@if [ "$(AUTO_APPROVE)" != "1" ]; then \
+	  read -r -p "Apply this compute plan? [y/N] " ans; [ "$$ans" = "y" ] || { echo "aborted"; exit 1; }; \
+	fi
+	$(TF) -chdir=$(COMPUTE) apply -input=false compute.tfplan
+	@rm -f $(COMPUTE)/compute.tfplan
 
-# db-bootstrap Lambda package (#6): handler + hash-pinned pg8000 + RDS CA bundle.
-db-bootstrap-build:
-	@python3 $(DATA)/lambda/build.py
+# One-off Fargate task (#7): creates/updates the Wiki.js DB role over verified TLS and proves
+# the app SG path; sets offline mode once Wiki.js has created its schema. Safe to re-run.
+db-bootstrap:
+	@TF="$(TF)" AWS="$(AWS)" REGION=$(REGION) DATA=$(DATA) ./scripts/db-bootstrap.sh
 
 # Copies the pinned image into the foundation ECR repo (tasks have no NAT). Idempotent.
 mirror-image:
@@ -144,12 +163,17 @@ mirror-image:
 # (ADR-001). Destroy reads skip_final_snapshot from state, so it is applied to the DB first.
 SNAPSHOT ?= 0
 
+# Terraform only deregisters ECS task definitions (they stay INACTIVE). After compute or data
+# is destroyed, their revisions are deleted too, so sessions leave nothing behind.
+# (--family-prefix matches a family name exactly, so each family is listed.)
+TASK_FAMILIES := wikijs wikijs-db-bootstrap
+
 down:
 	@for s in $(DOWN_STACKS); do \
 	  case "$$s" in *foundation*|*bootstrap*) \
 	    echo "ERROR: refusing to destroy persistent stack '$$s'" >&2; exit 1;; esac; \
 	done
-	@destroyed=0; \
+	@destroyed=0; purge_taskdefs=0; \
 	for s in $(DOWN_STACKS); do \
 	  ls "$$s"/*.tf >/dev/null 2>&1 || continue; \
 	  $(TF) -chdir="$$s" init -input=false -backend-config=$(BACKEND) >/dev/null || exit 1; \
@@ -165,7 +189,21 @@ down:
 	  echo "down: destroying $$s"; \
 	  $(TF) -chdir="$$s" destroy -input=false -auto-approve || exit 1; \
 	  destroyed=$$((destroyed + 1)); \
+	  case "$$s" in */target/compute|*/target/data) purge_taskdefs=1;; esac; \
 	done; \
+	if [ $$purge_taskdefs -eq 1 ]; then \
+	  arns=""; \
+	  for fam in $(TASK_FAMILIES); do \
+	    arns="$$arns $$($(AWS) ecs list-task-definitions --status INACTIVE --family-prefix $$fam \
+	      --query taskDefinitionArns --output text)" || exit 1; \
+	  done; \
+	  arns=$$(echo $$arns | tr ' ' '\n' | grep -v '^None$$' | tr '\n' ' '); \
+	  if [ -n "$${arns// /}" ]; then \
+	    echo "down: deleting $$(echo $$arns | wc -w | tr -d ' ') inactive wikijs task definition revision(s)"; \
+	    printf '%s\n' $$arns | xargs -n 10 $(AWS) ecs delete-task-definitions --output text \
+	      --query 'failures[]' --task-definitions >/dev/null || exit 1; \
+	  fi; \
+	fi; \
 	if [ $$destroyed -eq 0 ]; then echo "down: nothing to destroy (foundation is persistent and untouched)"; \
 	else echo "down: destroyed $$destroyed stack(s); foundation untouched"; fi
 
@@ -183,7 +221,7 @@ validate:
 # Offline terraform tests (mock providers) for every stack that has a tests/ dir.
 TEST_STACKS = $(patsubst %/tests/,%,$(sort $(dir $(wildcard infra/*/tests/*.tftest.hcl infra/target/*/tests/*.tftest.hcl))))
 
-test: db-bootstrap-build
+test:
 	@for s in $(TEST_STACKS); do \
 	  echo "test: $$s"; \
 	  $(TF) -chdir="$$s" init -input=false -backend=false >/dev/null && $(TF) -chdir="$$s" test || exit 1; \
@@ -191,9 +229,9 @@ test: db-bootstrap-build
 	./tests/make_down_test.sh
 	./tests/ci_guards_test.sh
 	./tests/bootstrap_test.sh
-	python3 tests/db_bootstrap_test.py
 	node --test tests/*.test.js
 	./tests/mirror_image_test.sh
+	./tests/db_bootstrap_task_test.sh
 
 # Optional: needs infracost and INFRACOST_API_KEY.
 cost:

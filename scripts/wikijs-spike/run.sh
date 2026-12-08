@@ -43,7 +43,7 @@ fi
 
 step "db-bootstrap, first run (creates role wikijs)"
 dc run --rm -T bootstrap
-step "db-bootstrap, second run (idempotent: role_created false)"
+step "db-bootstrap, second run (idempotent: role_created false; no settings table yet)"
 dc run --rm -T bootstrap
 
 step "wiki1 first boot on an empty DB: setup mode"
@@ -73,10 +73,9 @@ docker stats --no-stream --format '{{.Name}} {{.MemUsage}} {{.CPUPerc}}' wikijs-
 step "outbound jobs while online mode is on (they must fail without crashing)"
 dc logs wiki1 | grep -E 'Graph endpoint|fetch failed' || true
 
-step "offline mode: settings row offline={v:true}, restart both"
-dc exec -T db psql -qU postgres -d wiki -c \
-  "INSERT INTO settings (key, value, \"updatedAt\") VALUES ('offline', '{\"v\": true}', now())
-   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+step "offline mode: db-bootstrap again (the settings table exists now), restart both"
+out=$(dc run --rm -T bootstrap); echo "$out"
+grep -q '"offline_mode":"set"' <<<"$out" || { echo "FAIL: db-bootstrap did not set offline mode"; exit 1; }
 dc restart wiki1 wiki2
 probe wait wiki1 120
 probe wait wiki2 120

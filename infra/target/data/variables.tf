@@ -35,7 +35,7 @@ variable "db_name" {
 }
 
 variable "app_username" {
-  description = "Least-privilege login Wiki.js connects as; the db-bootstrap Lambda creates it and owns its password."
+  description = "Least-privilege login Wiki.js connects as; the db-bootstrap task creates it."
   type        = string
   default     = "wikijs"
 }
@@ -56,4 +56,20 @@ variable "restore_snapshot_identifier" {
   description = "Snapshot or AWS Backup recovery point ARN to restore from (weekly restore drill, ADR-001 Amendment 2). Pass ONLY with -var from `make restore-drill`; never set it in tfvars. Default null = a fresh, empty DB."
   type        = string
   default     = null
+}
+
+variable "wikijs_digest" {
+  description = "Digest of the mirrored Wiki.js image in the foundation ECR repo. The Makefile exports WIKIJS_DIGEST as TF_VAR_wikijs_digest (the pin lives there)."
+  type        = string
+
+  validation {
+    condition     = can(regex("^sha256:[0-9a-f]{64}$", var.wikijs_digest))
+    error_message = "wikijs_digest must look like sha256:<64 hex characters>."
+  }
+}
+
+variable "app_password_version" {
+  description = "Bump to write a new generated app password (write-only, so Terraform only re-sends it when this changes); then run `make db-bootstrap`."
+  type        = number
+  default     = 1
 }
