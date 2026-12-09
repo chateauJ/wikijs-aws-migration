@@ -47,6 +47,8 @@ jobs:
       - name: seed has no PHI-like data
         run: scripts/ci/seed-phi-guard.sh seed
       - name: tests
+        env:
+          REQUIRE_DOCKER: "1" # the migration SQL tests run against a real Postgres; never skip them here
         run: make test
 
   plan:

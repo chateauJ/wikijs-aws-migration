@@ -72,12 +72,12 @@ Terraform roots, each with its own state:
 | ALB (+ public IPv4) | 0.03 |
 | Fargate (1–2 small tasks) | 0.03–0.05 |
 | RDS db.t4g.micro | 0.02 |
-| DMS (smallest instance) | 0.02 |
+| DMS dms.t3.small (smallest class orderable in us-west-2) + 20 GB | 0.04 |
 | Legacy EC2 t4g.small (+ public IPv4) | 0.02 |
 | WAF (prorated ACL + rules) | 0.01 |
-| **Total** | **≈ 0.21–0.24** |
+| **Total** | **≈ 0.23–0.26** |
 
-**Budget:** VPC endpoint spend ≤ $5/month; W1 total ≈ $8–9 (about 6 hours a day for 6 days); an account-level AWS Budgets alert at $50. Running 24/7 would be about $170/month, which is why per-session teardown is mandatory.
+**Budget:** VPC endpoint spend ≤ $5/month; W1 total ≈ $8–9 (about 6 hours a day for 6 days); an account-level AWS Budgets alert at $50. Running 24/7 would be about $180/month, which is why per-session teardown is mandatory.
 
 ## Alternatives considered
 - **Public subnets + public IPs for Fargate:** about $0.08/hr cheaper, but compute would be reachable from the internet. Rejected for a healthcare customer.

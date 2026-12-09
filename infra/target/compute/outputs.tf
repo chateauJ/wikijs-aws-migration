@@ -21,3 +21,8 @@ output "service" {
     target_group_arn = aws_lb_target_group.wikijs.arn
   }
 }
+
+output "min_tasks" {
+  description = "Autoscaling minimum. `make migrate-start` parks the service at 0 for the DMS load (#9); `make migrate-stop` restores this."
+  value       = var.min_tasks
+}

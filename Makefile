@@ -13,6 +13,7 @@ NETWORK    := infra/target/network
 DATA       := infra/target/data
 COMPUTE    := infra/target/compute
 EDGE       := infra/target/edge
+DMS_STACK  := infra/target/dms
 LEGACY     := infra/legacy
 BACKEND    := $(CURDIR)/backend.hcl
 AWS        ?= aws
@@ -45,12 +46,12 @@ TF_STACKS = $(BOOTSTRAP) $(FOUNDATION) $(patsubst %/,%,$(sort $(dir $(wildcard i
 .PHONY: help bootstrap backend check-account-budget foundation-plan foundation-up down \
         db-bootstrap edge-check \
         fmt validate test cost legacy-up target-up seed mirror-image \
-        migrate-start migrate-status migrate-stop cutover rollback
+        migrate-start migrate-status migrate-stop verify-data cdc-lag cutover rollback
 
 help:
 	@echo "Persistent:  bootstrap foundation-plan foundation-up"
 	@echo "Per session: legacy-up target-up edge-check down"
-	@echo "Data:        seed mirror-image migrate-start migrate-status migrate-stop"
+	@echo "Data:        seed mirror-image migrate-start migrate-status migrate-stop verify-data cdc-lag"
 	@echo "Cutover:     cutover rollback"
 	@echo "Checks:      fmt validate test cost"
 
@@ -125,14 +126,17 @@ legacy-up: backend check-account-budget
 	@SITE_HOST=wiki.$(DOMAIN) ACME_CA=$(LETSENCRYPT) \
 	  PUBLIC_IP=$$($(TF) -chdir=$(LEGACY) output -raw public_ip) ./scripts/legacy-wait.sh
 
-# Network (#5), data (#6), the db-bootstrap task, compute (#7), then edge (#8: CloudFront, WAF,
-# and the `aws` weighted record at weight 0); dms joins in #9.
-# Peers with the legacy VPC when the legacy stack is up (its `vpc_id` output, #3).
+# Network (#5), data (#6), the db-bootstrap task, compute (#7), edge (#8: CloudFront, WAF,
+# and the `aws` weighted record at weight 0), then dms (#9: replication instance, endpoints
+# and a stopped task; `make migrate-start` runs it).
+# Peers with the legacy VPC when the legacy stack is up (its `vpc_id` output, #3); without
+# legacy there's nothing to migrate from, so dms is skipped too. DMS=0 skips it anyway.
 # ENDPOINT_AZ_COUNT=2 for demo day; ECS_EXEC=1 adds the ssm endpoints and ECS Exec;
 # MIN_TASKS=2 for the rehearsal and video (ADR-001).
 ENDPOINT_AZ_COUNT ?= 1
 ECS_EXEC          ?= 0
 MIN_TASKS         ?= 1
+DMS               ?= 1
 
 target-up: backend check-account-budget
 	@$(AWS) ecr describe-images --repository-name wikijs --image-ids imageDigest=$(WIKIJS_DIGEST) >/dev/null 2>&1 || \
@@ -174,6 +178,15 @@ target-up: backend check-account-budget
 	fi
 	$(TF) -chdir=$(EDGE) apply -input=false edge.tfplan
 	@rm -f $(EDGE)/edge.tfplan
+	@if [ "$(DMS)" != "1" ]; then echo "target-up: DMS=$(DMS), skipping the dms layer"; exit 0; fi; \
+	case "$$($(TF) -chdir=$(LEGACY) output -raw vpc_id 2>/dev/null)" in vpc-*) ;; \
+	  *) echo "target-up: legacy stack not up, skipping the dms layer"; exit 0;; esac; \
+	$(TF) -chdir=$(DMS_STACK) init -input=false -backend-config=$(BACKEND) && \
+	$(TF) -chdir=$(DMS_STACK) plan -input=false -out=dms.tfplan || exit 1; \
+	if [ "$(AUTO_APPROVE)" != "1" ]; then \
+	  read -r -p "Apply this dms plan? [y/N] " ans; [ "$$ans" = "y" ] || { echo "aborted"; exit 1; }; \
+	fi; \
+	$(TF) -chdir=$(DMS_STACK) apply -input=false dms.tfplan && rm -f $(DMS_STACK)/dms.tfplan
 
 # Issue #8 done-when against the live stacks: the target answers through CloudFront, WAF
 # blocks a SQLi query string, and public DNS still resolves only to legacy (needs legacy up).
@@ -188,6 +201,18 @@ edge-check:
 db-bootstrap:
 	@TF="$(TF)" AWS="$(AWS)" REGION=$(REGION) DATA=$(DATA) ./scripts/db-bootstrap.sh
 
+# DMS migration (#9), in order: migrate-start (park Wiki.js, prepare RDS, full load, then CDC),
+# verify-data (rows and checksums, legacy vs RDS), cdc-lag (edit a page on legacy, time it to
+# RDS), migrate-status (any time), migrate-stop (stop CDC, finish RDS, start Wiki.js on it).
+# See docs/notes/dms-migration.md.
+MIGRATE_ENV = TF="$(TF)" AWS="$(AWS)" REGION=$(REGION) DMS_DIR=$(DMS_STACK) COMPUTE=$(COMPUTE) LEGACY=$(LEGACY)
+
+migrate-start:  ; @$(MIGRATE_ENV) ./scripts/migrate-start.sh
+migrate-status: ; @$(MIGRATE_ENV) ./scripts/migrate-status.sh
+migrate-stop:   ; @$(MIGRATE_ENV) ./scripts/migrate-stop.sh
+verify-data:    ; @$(MIGRATE_ENV) ./scripts/verify-data.sh
+cdc-lag:        ; @$(MIGRATE_ENV) ./scripts/cdc-lag.sh
+
 # Copies the pinned image into the foundation ECR repo (tasks have no NAT). Idempotent.
 mirror-image:
 	@WIKIJS_TAG=$(WIKIJS_TAG) WIKIJS_DIGEST=$(WIKIJS_DIGEST) WIKIJS_PLATFORM=$(WIKIJS_PLATFORM) \
@@ -199,10 +224,10 @@ mirror-image:
 # (ADR-001). Destroy reads skip_final_snapshot from state, so it is applied to the DB first.
 SNAPSHOT ?= 0
 
-# Terraform only deregisters ECS task definitions (they stay INACTIVE). After compute or data
+# Terraform only deregisters ECS task definitions (they stay INACTIVE). After dms, compute or data
 # is destroyed, their revisions are deleted too, so sessions leave nothing behind.
 # (--family-prefix matches a family name exactly, so each family is listed.)
-TASK_FAMILIES := wikijs wikijs-db-bootstrap
+TASK_FAMILIES := wikijs wikijs-db-bootstrap wikijs-migrate
 
 down:
 	@for s in $(DOWN_STACKS); do \
@@ -225,7 +250,7 @@ down:
 	  echo "down: destroying $$s"; \
 	  $(TF) -chdir="$$s" destroy -input=false -auto-approve || exit 1; \
 	  destroyed=$$((destroyed + 1)); \
-	  case "$$s" in */target/compute|*/target/data) purge_taskdefs=1;; esac; \
+	  case "$$s" in */target/dms|*/target/compute|*/target/data) purge_taskdefs=1;; esac; \
 	done; \
 	if [ $$purge_taskdefs -eq 1 ]; then \
 	  arns=""; \
@@ -271,6 +296,8 @@ test:
 	./tests/legacy_test.sh
 	./tests/legacy_wait_test.sh
 	./tests/edge_check_test.sh
+	./tests/migrate_sql_test.sh
+	./tests/migrate_scripts_test.sh
 
 # Optional: needs infracost and INFRACOST_API_KEY.
 cost:
@@ -282,8 +309,5 @@ cost:
 ## --- Later issues (stubs) ----------------------------------------------------
 
 seed:           ; @echo "seed: not implemented yet (#4)" >&2; exit 1
-migrate-start:  ; @echo "migrate-start: not implemented yet (#9)" >&2; exit 1
-migrate-status: ; @echo "migrate-status: not implemented yet (#9)" >&2; exit 1
-migrate-stop:   ; @echo "migrate-stop: not implemented yet (#9)" >&2; exit 1
 cutover:        ; @echo "cutover: not implemented yet (#10)" >&2; exit 1
 rollback:       ; @echo "rollback: not implemented yet (#10)" >&2; exit 1
