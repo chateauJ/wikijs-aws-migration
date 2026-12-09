@@ -1,0 +1,31 @@
+# Local Wiki.js for testing the seed loader (Issue #4); no AWS. Run through seed/local.sh
+# (`make seed-local-up` / `make seed-local-down`), which generates the passwords into
+# seed/.local.env (gitignored). Same releases as legacy/docker-compose.yml, but pinned by their
+# multi-arch index digests, so it runs on an arm64 laptop and on amd64 CI.
+services:
+  db:
+    image: postgres:16.16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+    environment:
+      POSTGRES_DB: wiki
+      POSTGRES_USER: wikijs
+      POSTGRES_PASSWORD: ${SEED_DB_PASSWORD:?run seed/local.sh up}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "wikijs", "-d", "wiki"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  wiki:
+    image: requarks/wiki:2.5.315@sha256:af71a17dc27ccc4c768591b1c504631ed820d9d13d4e8c325be4232c0035638c
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_TYPE: postgres
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: wiki
+      DB_USER: wikijs
+      DB_PASS: ${SEED_DB_PASSWORD:?run seed/local.sh up}
+    ports:
+      - "127.0.0.1:${SEED_PORT:-3000}:3000" # this machine only

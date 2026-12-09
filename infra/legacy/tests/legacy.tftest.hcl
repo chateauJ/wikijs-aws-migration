@@ -156,6 +156,34 @@ run "host_permissions" {
   }
 }
 
+run "wiki_admin_secret" {
+  command = apply # the host policy is built from secret ARNs, known only after (mock) apply
+
+  override_resource {
+    target = aws_secretsmanager_secret.wiki_admin
+    values = { arn = "arn:aws:secretsmanager:us-west-2:111122223333:secret:wikijs-legacy/wiki/admin-test" }
+  }
+
+  assert {
+    condition = (
+      aws_secretsmanager_secret.wiki_admin.name == "wikijs-legacy/wiki/admin" &&
+      aws_secretsmanager_secret.wiki_admin.recovery_window_in_days == 0 &&
+      aws_secretsmanager_secret_version.wiki_admin.secret_string_wo_version == 1
+    )
+    error_message = "The admin login is a write-only secret that can be recreated next session."
+  }
+
+  assert {
+    condition     = output.admin_secret_arn == aws_secretsmanager_secret.wiki_admin.arn
+    error_message = "`make seed` finds the admin login through the admin_secret_arn output."
+  }
+
+  assert {
+    condition     = !contains(tolist(data.aws_iam_policy_document.host.statement[0].resources), aws_secretsmanager_secret.wiki_admin.arn)
+    error_message = "The host has no use for the Wiki.js admin login and must not be able to read it."
+  }
+}
+
 run "postgres_config" {
   command = apply # the user data embeds secret ARNs, known only after (mock) apply
 

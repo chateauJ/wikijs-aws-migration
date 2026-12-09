@@ -45,13 +45,13 @@ TF_STACKS = $(BOOTSTRAP) $(FOUNDATION) $(patsubst %/,%,$(sort $(dir $(wildcard i
 
 .PHONY: help bootstrap backend check-account-budget foundation-plan foundation-up down \
         db-bootstrap edge-check \
-        fmt validate test cost legacy-up target-up seed mirror-image \
+        fmt validate test cost legacy-up target-up seed seed-local-up seed-local-down mirror-image \
         migrate-start migrate-status migrate-stop verify-data cdc-lag cutover rollback
 
 help:
 	@echo "Persistent:  bootstrap foundation-plan foundation-up"
 	@echo "Per session: legacy-up target-up edge-check down"
-	@echo "Data:        seed mirror-image migrate-start migrate-status migrate-stop verify-data cdc-lag"
+	@echo "Data:        seed seed-local-up seed-local-down mirror-image migrate-start migrate-status migrate-stop verify-data cdc-lag"
 	@echo "Cutover:     cutover rollback"
 	@echo "Checks:      fmt validate test cost"
 
@@ -109,8 +109,11 @@ foundation-up: foundation-plan
 
 # Legacy "on-prem" host (#3). LETSENCRYPT=production for the rehearsal and video (ADR-001);
 # staging otherwise, so rebuilds never touch production rate limits. Caddy's certificates
-# persist in the foundation's caddy bucket. Ends by waiting for the site to answer over TLS.
+# persist in the foundation's caddy bucket. Waits for the site to answer over TLS, then seeds it
+# (#4): that finishes the setup wizard right away, so the fresh site isn't left open to whoever
+# reaches it first, and gives DMS (#9) content to migrate. SEED=0 skips the seed.
 LETSENCRYPT ?= staging
+SEED        ?= 1
 
 legacy-up: backend check-account-budget
 	@account=$$($(AWS) sts get-caller-identity --query Account --output text) || exit 1; \
@@ -125,6 +128,20 @@ legacy-up: backend check-account-budget
 	@rm -f $(LEGACY)/legacy.tfplan
 	@SITE_HOST=wiki.$(DOMAIN) ACME_CA=$(LETSENCRYPT) \
 	  PUBLIC_IP=$$($(TF) -chdir=$(LEGACY) output -raw public_ip) ./scripts/legacy-wait.sh
+	@if [ "$(SEED)" = "1" ]; then $(MAKE) --no-print-directory seed WIKI_URL=; \
+	else echo "legacy-up: SEED=0: the site is still in setup mode; run 'make seed' to finish it"; fi
+
+# Synthetic seed content (#4): seed/pages and seed/assets, loaded through the Wiki.js API by
+# seed/load.js, idempotently. Without WIKI_URL it seeds legacy (`make legacy-up` runs it). Local,
+# no AWS: make seed-local-up; make seed WIKI_URL=http://localhost:3000; make seed-local-down.
+seed:
+	@TF="$(TF)" AWS="$(AWS)" LEGACY=$(LEGACY) WIKI_URL="$(WIKI_URL)" ./scripts/seed.sh
+
+seed-local-up:
+	@./seed/local.sh up
+
+seed-local-down:
+	@./seed/local.sh down
 
 # Network (#5), data (#6), the db-bootstrap task, compute (#7), edge (#8: CloudFront, WAF,
 # and the `aws` weighted record at weight 0), then dms (#9: replication instance, endpoints
@@ -298,6 +315,8 @@ test:
 	./tests/edge_check_test.sh
 	./tests/migrate_sql_test.sh
 	./tests/migrate_scripts_test.sh
+	./tests/seed_script_test.sh
+	./tests/seed_local_test.sh
 
 # Optional: needs infracost and INFRACOST_API_KEY.
 cost:
@@ -308,6 +327,5 @@ cost:
 
 ## --- Later issues (stubs) ----------------------------------------------------
 
-seed:           ; @echo "seed: not implemented yet (#4)" >&2; exit 1
 cutover:        ; @echo "cutover: not implemented yet (#10)" >&2; exit 1
 rollback:       ; @echo "rollback: not implemented yet (#10)" >&2; exit 1

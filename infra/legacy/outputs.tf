@@ -37,3 +37,8 @@ output "dms_secret_arn" {
 output "site_url" {
   value = "https://${local.site_host}"
 }
+
+output "admin_secret_arn" {
+  description = "The Wiki.js administrator login ({username, password}) that `make seed` (#4) uses."
+  value       = aws_secretsmanager_secret.wiki_admin.arn
+}
