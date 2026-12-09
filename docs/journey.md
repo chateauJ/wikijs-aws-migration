@@ -135,3 +135,44 @@ Next step: Merge PR #28 once CI is green, then start Issue #9 (DMS) per the prev
 Open decisions (Jason's to make): carried over: image CVEs before production; SNAPSHOT=1 live proof; delete the stale bootstrap `terraform.tfstate.migrated-to-s3`; laptop CLI default region us-west-1 outside make; tagging the target VPC's default route table/NACL; the checkov skip baseline review (now including #8's CKV_AWS_86/310/305/374, CKV2_AWS_32/47); the plan role's dependence on cloudcart's OIDC provider; CKV_AWS_300.
 Resume/LinkedIn material earned: Put CloudFront and AWS WAF (managed Common, KnownBadInputs and SQLi rule groups, plus a per-IP rate limit) in front of an ECS Fargate service whose ALB accepts only CloudFront's prefix list and a secret origin header. Static assets are cached at the edge and dynamic paths are not. Added a weight-0 Route 53 weighted record staged for a DNS cutover, proven not to leak by querying every authoritative name server. A scripted done-when check covers all three conditions. WAF and CloudFront logs keep cookies and Authorization out. [MEASURE: edge cache hit ratio under load; WAF false positives on real page edits]
 Spend so far (AWS/API, if known): unknown (legacy and target with edge were up about 50 minutes this session, not measured; nothing per-session is running; only the persistent foundation is up)
+
+## HANDOFF — 2026-12-09 · Week 1 · wikijs-aws-migration
+Done: Issues #4 and #9, both in open PRs with CI green, not yet merged.
+- **Issue #4 (seed data), PR #30 (`feat/4-seed`, Closes #4).**
+  - 25 synthetic TechHealth pages in 5 sections, plus a logo asset.
+  - `seed/load.js` works through Wiki.js's GraphQL API and `/u` uploads. It finishes the setup wizard if needed, skips unchanged pages, and checks that every seed path exists exactly once.
+  - `make legacy-up` now seeds legacy by default (`SEED=0` skips it). The admin login comes from a new write-only secret, `wikijs-legacy/wiki/admin`.
+  - TLS is verified against the Let's Encrypt staging roots.
+  - `make seed-local-up` / `seed-local-down` run a local wiki.
+  - Live: 25 pages created; a rerun changed nothing.
+- **Issue #9 (DMS full load + CDC), PR #29 (`feat/9-dms`, Closes #9).** Jason accepted all five deviations. Live run, 2026-12-09:
+  - full load: 19.31 s for 30 tables, 328 rows
+  - `make verify-data`: counts and checksums equal, 25 pages
+  - DMS validation: 30/30 tables, 0 failed records
+  - CDC lag: 1.06 s (1.23 s on an earlier run)
+  - `make migrate-stop`: finalize ok; Wiki.js healthy on RDS; seeded pages and the logo served through CloudFront (DNS still on legacy)
+- **Five problems the live run found, each fixed with a test:**
+  1. DMS couldn't reach the interface endpoints. Added SG rules on 443.
+  2. The provider sent the target's `MaxFileSize` as 0 KB, which stalled the full load. Both endpoints now state DMS's defaults.
+  3. The validator compared booleans as a byte on one side and text on the other, so equal tables showed as mismatched. Added 23 integer-cast validation rules.
+  4. After a `reload-target`, `migrate-start` trusted the previous load's task statistics. It now judges the load by the table statistics.
+  5. `migrate-status` crashed on its full-load line.
+- **CI race:** `tests/migrate_sql_test.sh` hit the Postgres image's init restart. It now checks readiness over TCP.
+- **Teardown:** `make down` destroyed 126 resources across 6 stacks in about 22 min, leaving foundation untouched. Checked afterwards: no DMS, RDS, EC2, VPC endpoints, EIPs, ECS services or wiki CloudFront distribution remain.
+Next step: Merge PR #30 (#4). Then rebase PR #29 (#9) onto main and merge it. The rebase conflicts are in the Makefile (`.PHONY`, help and test lines) and the README (prerequisites, the per-session paragraph, the Seed section). Keep both sides; the local branch `live/9-with-4` already has that resolution. After that, Issue #10 (cutover).
+Open decisions (Jason's to make):
+- DMS stream buffers: keep them at AWS's sizing rule for 128 KB LOBs (36 MB), or go back to the 8 MB default. The stall was the 0 KB `MaxFileSize`, not the buffers.
+- The boolean validation rules list the 23 boolean columns of Wiki.js 2.5.315 by name. A Wiki.js upgrade means refreshing `tests/fixtures/wikijs-2.5.315-schema.sql`; the test then flags any new boolean column. Accept that, or prefer another approach.
+- Whether CI should run shellcheck. It doesn't today, and `scripts/edge-check.sh` (SC2337) and `scripts/lib.sh` (SC2148) have warnings.
+- Delete the local branch `live/9-with-4` (merges only) once #29 is merged. The main working tree has it checked out.
+- Carried over:
+  - image CVEs before production
+  - live proof of `make down SNAPSHOT=1`
+  - delete the stale `terraform.tfstate.migrated-to-s3`
+  - the laptop AWS CLI default region (us-west-1) outside make
+  - tagging the target VPC's default route table and NACL
+  - the checkov skip baseline review, now including the dms layer's 9 inline skips
+  - the plan role's dependence on cloudcart's OIDC provider
+  - CKV_AWS_300
+Resume/LinkedIn material earned: Migrated a self-hosted Wiki.js PostgreSQL 16 database to Amazon RDS with AWS DMS (full load plus change data capture), all defined in Terraform with no NAT gateway. The full load moved 30 tables in 19.31 s; row counts, per-row checksums and DMS row-level validation (30/30) all matched; CDC lag from a source edit to the target was 1.06 s. Traced a silent full-load stall through DMS debug logs to a Terraform provider default (a 0 KB CSV file cap). Resolved DMS validator false mismatches on boolean columns. Built an idempotent seed loader that fills the source wiki with 25 synthetic pages and an asset through Wiki.js's GraphQL API. [MEASURE: cutover downtime (#10)]
+Spend so far (AWS/API, if known): unknown (not measured). Legacy was up from about 10:30 PST, and target with DMS from about 11:00 PST, until 14:15 PST: roughly 3.5 hours. ADR-001 estimates about $0.23–0.26/hr for the full stack. Nothing per-session is running; only the persistent foundation is up.
