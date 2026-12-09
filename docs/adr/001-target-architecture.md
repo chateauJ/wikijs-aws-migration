@@ -28,7 +28,7 @@ TechHealth's knowledge base (see [`docs/assessment/7r-assessment.md`](../assessm
 
 ¹ A customer-managed KMS key is the production recommendation for a HIPAA-adjacent workload (key-policy control, cross-account snapshot sharing, separation of key admin from key use). It is out of scope here for cost.
 
-**Security groups (chain):** CloudFront prefix list → ALB:443 → Fargate:3000 → RDS:5432. DMS → RDS:5432 and → legacy:5432 over peering. Nothing else is open.
+**Security groups (chain):** CloudFront prefix list → ALB:443 → Fargate:3000 → RDS:5432. DMS → RDS:5432 and → legacy:5432 over peering. Fargate and DMS → the interface VPC endpoints:443 (Secrets Manager, CloudWatch Logs; ECR for Fargate). Nothing else is open.
 
 ```mermaid
 flowchart LR
