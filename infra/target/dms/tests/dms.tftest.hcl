@@ -242,6 +242,14 @@ run "task_settings" {
 
   assert {
     condition = (
+      jsondecode(aws_dms_replication_task.migrate.replication_task_settings).StreamBufferSettings.StreamBufferCount == 3 &&
+      jsondecode(aws_dms_replication_task.migrate.replication_task_settings).StreamBufferSettings.StreamBufferSizeInMB == 36
+    )
+    error_message = "Stream buffers sized by AWS's rule for 128 KB LOBs x 4 bytes/char x 4 LOB columns x 3 buffers x 2 subtasks x 3 = 36 MB (8 MB stalled the live load)."
+  }
+
+  assert {
+    condition = (
       jsondecode(aws_dms_replication_task.migrate.replication_task_settings).ValidationSettings.EnableValidation == true &&
       jsondecode(aws_dms_replication_task.migrate.replication_task_settings).Logging.EnableLogging == true &&
       alltrue([for k in ["DataErrorPolicy", "DataTruncationErrorPolicy", "TableErrorPolicy"] :

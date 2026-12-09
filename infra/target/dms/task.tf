@@ -9,6 +9,16 @@ locals {
   # runs on it. scripts/table-counts.sql leaves the same two out.
   excluded_tables = ["brute", "sessions"]
 
+  # In limited LOB mode DMS reserves LobMaxSize for every LOB column of every row, and its
+  # stream buffers must hold that. AWS's sizing rule (stream buffer task settings): max LOB size
+  # x LOB columns x stream buffers x tables loading in parallel x 3, here with DMS's UTF-8
+  # storage factor of 4 bytes per character (its task log reports it). At the 8 MB default the
+  # first live full load stalled with the rows read and nothing written, one CPU spinning (#9).
+  # pages is the widest table: content, render, toc, extra (migrate_sql_test.sh keeps this honest).
+  max_lob_columns       = 4
+  stream_buffer_count   = 3
+  stream_buffer_size_mb = ceil(var.lob_max_size_kb / 1024 * 4 * local.max_lob_columns * local.stream_buffer_count * var.max_full_load_subtasks * 3)
+
   table_mappings = {
     rules = concat(
       [{
@@ -42,6 +52,10 @@ locals {
       TargetTablePrepMode = "DO_NOTHING"
       CommitRate          = var.commit_rate
       MaxFullLoadSubTasks = var.max_full_load_subtasks
+    }
+    StreamBufferSettings = {
+      StreamBufferCount    = local.stream_buffer_count
+      StreamBufferSizeInMB = local.stream_buffer_size_mb
     }
     # Apply-exceptions and validation-failure tables in their own schema (migrate-prepare.sql
     # creates it), out of Wiki.js's way.

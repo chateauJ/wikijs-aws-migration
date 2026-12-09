@@ -95,6 +95,14 @@ python3 -c 'import json,sys; t=json.loads(sys.argv[1]); assert len(t)==30 and no
   "$legacy_counts" || fail "counts must cover the 30 Wiki.js tables and leave out brute and sessions"
 pass "DMS-style load (FKs violated in order, LOBs NULL first) gives identical counts and checksums"
 
+# The DMS stream buffers are sized for the widest table's LOB columns (infra/target/dms/task.tf).
+widest=$(sql postgres legacy -c "SELECT max(n) FROM (SELECT count(*) AS n FROM information_schema.columns
+  WHERE table_schema = 'public' AND table_name NOT IN ('brute', 'sessions')
+    AND data_type IN ('text', 'json', 'jsonb', 'xml', 'bytea') GROUP BY table_name) t")
+configured=$(sed -n 's/^ *max_lob_columns *= *\([0-9]*\).*/\1/p' "$repo/infra/target/dms/task.tf")
+[ "$widest" = "$configured" ] || fail "the widest Wiki.js table has $widest LOB columns; task.tf sizes the stream buffers for ${configured:-?}"
+pass "task.tf's max_lob_columns ($configured) matches the widest table in the real schema"
+
 # 3. The checksum catches a changed LOB that the row count can't.
 sql postgres target -c "update pages set content = content || 'x' where id = 2"
 [ "$(differing "$legacy_counts" "$(counts target)")" = "pages" ] || fail "LOB change not detected"
