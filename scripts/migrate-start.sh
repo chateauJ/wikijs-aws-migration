@@ -88,8 +88,8 @@ for ep in source target; do
 done
 
 # 5. Start.
-start_type=reload-target
-[ "$status" = ready ] && start_type=start-replication
+start_type="reload-target"
+[ "$status" = ready ] && start_type="start-replication"
 say "starting the task ($start_type)"
 "$AWS" dms start-replication-task --region "$REGION" --replication-task-arn "$task" \
   --start-replication-task-type "$start_type" >/dev/null
