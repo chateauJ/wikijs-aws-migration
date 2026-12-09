@@ -21,7 +21,9 @@ fi
 
 cid=$(docker run -d --rm -e POSTGRES_PASSWORD=test-only "$image")
 trap 'docker rm -f -v "$cid" >/dev/null 2>&1 || true' EXIT # -v: also its anonymous data volume
-for _ in $(seq 1 60); do docker exec "$cid" pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
+# Over TCP: the image's init runs a temporary server on the socket only, then restarts it, so
+# a socket check can pass before the restart (it broke CI twice).
+for _ in $(seq 1 60); do docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && break; sleep 1; done
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
