@@ -61,6 +61,7 @@ Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutov
 - [ ] Local compose for testing the loader
 **Out of scope:** AWS.
 **Done when:** `make seed WIKI_URL=http://localhost:3000` run twice → exactly 25 pages, no duplicates; the CI PHI guard passes.
+**As built (beyond the issue text, for #9, approved by Jason 2026-12-09):** the loader also finishes the setup wizard of a fresh Wiki.js with an admin login, and seeds legacy by default (`make legacy-up` runs it): admin login in a write-only legacy secret, requests pinned to the host's IP, Let's Encrypt staging certificates verified against a bundled set of staging roots. Plus one uploaded image asset, so the DMS run moves binary data too.
  
 ## #5 Target network (parallel after #1)
 **Context:** ADR-001 network section; path `infra/target/network/`
