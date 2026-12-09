@@ -103,6 +103,15 @@ configured=$(sed -n 's/^ *max_lob_columns *= *\([0-9]*\).*/\1/p' "$repo/infra/ta
 [ "$widest" = "$configured" ] || fail "the widest Wiki.js table has $widest LOB columns; task.tf sizes the stream buffers for ${configured:-?}"
 pass "task.tf's max_lob_columns ($configured) matches the widest table in the real schema"
 
+# DMS validates every boolean column through task.tf's integer-cast rules; a boolean it
+# doesn't list shows up as RECORD_DIFF on every true value.
+schema_bools=$(sql postgres legacy -c "SELECT table_name || '.' || column_name FROM information_schema.columns
+  WHERE table_schema = 'public' AND table_name NOT IN ('brute', 'sessions') AND data_type = 'boolean'" | LC_ALL=C sort)
+listed_bools=$(sed -n '/^ *boolean_columns = \[/,/^ *\]/p' "$repo/infra/target/dms/task.tf" | grep -o '"[^"]*"' | tr -d '"' | LC_ALL=C sort)
+[ -n "$schema_bools" ] && [ "$schema_bools" = "$listed_bools" ] ||
+  fail "boolean columns: schema has [$(echo $schema_bools)], task.tf lists [$(echo $listed_bools)]"
+pass "task.tf's boolean_columns ($(wc -l <<<"$listed_bools" | tr -d ' ')) are exactly the real schema's boolean columns"
+
 # 3. The checksum catches a changed LOB that the row count can't.
 sql postgres target -c "update pages set content = content || 'x' where id = 2"
 [ "$(differing "$legacy_counts" "$(counts target)")" = "pages" ] || fail "LOB change not detected"

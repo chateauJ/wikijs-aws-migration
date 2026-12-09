@@ -12,12 +12,43 @@ locals {
   # In limited LOB mode DMS reserves LobMaxSize for every LOB column of every row, and its
   # stream buffers must hold that. AWS's sizing rule (stream buffer task settings): max LOB size
   # x LOB columns x stream buffers x tables loading in parallel x 3, here with DMS's UTF-8
-  # storage factor of 4 bytes per character (its task log reports it). At the 8 MB default the
-  # first live full load stalled with the rows read and nothing written, one CPU spinning (#9).
-  # pages is the widest table: content, render, toc, extra (migrate_sql_test.sh keeps this honest).
+  # storage factor of 4 bytes per character (its task log reports it); about 36 MB here, over
+  # the 8 MB default. pages is the widest table: content, render, toc, extra
+  # (migrate_sql_test.sh keeps this honest).
   max_lob_columns       = 4
   stream_buffer_count   = 3
   stream_buffer_size_mb = ceil(var.lob_max_size_kb / 1024 * 4 * local.max_lob_columns * local.stream_buffer_count * var.max_full_load_subtasks * 3)
+
+  # DMS's validator reads a PostgreSQL boolean as the byte 0x01 on the source and as the text
+  # '1' on the target, so the first live run reported every row holding a true as RECORD_DIFF
+  # while the rows were equal (#9). For these columns both sides compare CAST(... AS INTEGER).
+  # Every boolean column of the migrated tables, as "table.column"; migrate_sql_test.sh
+  # checks the list against the real schema.
+  boolean_columns = [
+    "analytics.isEnabled",
+    "apiKeys.isRevoked",
+    "authentication.isEnabled",
+    "authentication.selfRegistration",
+    "commentProviders.isEnabled",
+    "editors.isEnabled",
+    "groups.isSystem",
+    "locales.isRTL",
+    "loggers.isEnabled",
+    "pageHistory.isPrivate",
+    "pageHistory.isPublished",
+    "pageTree.isFolder",
+    "pageTree.isPrivate",
+    "pages.isPrivate",
+    "pages.isPublished",
+    "renderers.isEnabled",
+    "searchEngines.isEnabled",
+    "storage.isEnabled",
+    "users.isActive",
+    "users.isSystem",
+    "users.isVerified",
+    "users.mustChangePwd",
+    "users.tfaIsActive",
+  ]
 
   table_mappings = {
     rules = concat(
@@ -34,6 +65,18 @@ locals {
         rule-name      = "exclude-${t}"
         object-locator = { schema-name = "public", table-name = t }
         rule-action    = "exclude"
+      }],
+      # The column is named literally, quoted (Wiki.js's names are camelCase), rather than via
+      # DMS's $${column-name} placeholder, whose quoting the docs don't state.
+      [for i, tc in local.boolean_columns : {
+        rule-type       = "validation"
+        rule-id         = tostring(100 + i)
+        rule-name       = "bool-as-int-${replace(tc, ".", "-")}"
+        rule-target     = "column"
+        object-locator  = { schema-name = "public", table-name = split(".", tc)[0], column-name = split(".", tc)[1] }
+        rule-action     = "override-validation-function"
+        source-function = "CAST(\"${split(".", tc)[1]}\" AS INTEGER)"
+        target-function = "CAST(\"${split(".", tc)[1]}\" AS INTEGER)"
       }],
     )
   }

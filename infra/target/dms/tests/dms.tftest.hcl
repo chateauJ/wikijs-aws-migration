@@ -215,10 +215,29 @@ run "task_is_a_stopped_full_load_and_cdc_of_the_wiki_tables" {
   assert {
     condition = (
       [for r in jsondecode(aws_dms_replication_task.migrate.table_mappings).rules :
-      [r["rule-action"], r["object-locator"]["schema-name"], r["object-locator"]["table-name"]]] ==
+        [r["rule-action"], r["object-locator"]["schema-name"], r["object-locator"]["table-name"]]
+      if r["rule-type"] == "selection"] ==
       [["include", "public", "%"], ["exclude", "public", "brute"], ["exclude", "public", "sessions"]]
     )
     error_message = "Every table in public except the runtime tables brute and sessions."
+  }
+
+  assert {
+    condition = (
+      [for r in jsondecode(aws_dms_replication_task.migrate.table_mappings).rules :
+        "${r["object-locator"]["table-name"]}.${r["object-locator"]["column-name"]}"
+      if r["rule-type"] == "validation"] == local.boolean_columns &&
+      alltrue([for r in jsondecode(aws_dms_replication_task.migrate.table_mappings).rules :
+        r["rule-target"] == "column" && r["rule-action"] == "override-validation-function" &&
+        r["object-locator"]["schema-name"] == "public" &&
+        r["source-function"] == "CAST(\"${r["object-locator"]["column-name"]}\" AS INTEGER)" &&
+        r["target-function"] == r["source-function"]
+      if r["rule-type"] == "validation"]) &&
+      length(local.boolean_columns) == 23 &&
+      length(distinct([for r in jsondecode(aws_dms_replication_task.migrate.table_mappings).rules : r["rule-id"]])) ==
+      length(jsondecode(aws_dms_replication_task.migrate.table_mappings).rules)
+    )
+    error_message = "Each boolean column is validated as CAST(\"column\" AS INTEGER) on both sides (the validator reads source and target booleans differently); rule ids are unique."
   }
 
   assert {
