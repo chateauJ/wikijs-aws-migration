@@ -54,8 +54,9 @@ locals {
       MaxFullLoadSubTasks = var.max_full_load_subtasks
     }
     StreamBufferSettings = {
-      StreamBufferCount    = local.stream_buffer_count
-      StreamBufferSizeInMB = local.stream_buffer_size_mb
+      StreamBufferCount        = local.stream_buffer_count
+      StreamBufferSizeInMB     = local.stream_buffer_size_mb
+      CtrlStreamBufferSizeInMB = 5 # DMS's default, stated so the block doesn't drift in plans
     }
     # Apply-exceptions and validation-failure tables in their own schema (migrate-prepare.sql
     # creates it), out of Wiki.js's way.
