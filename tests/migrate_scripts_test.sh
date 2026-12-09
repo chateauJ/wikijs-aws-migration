@@ -48,7 +48,7 @@ case "$1 $2" in
   "dms describe-connections") echo "{\"Status\": \"$(cat "$STATE/conn")\", \"LastFailureMessage\": \"timeout connecting to 10.10.1.5:5432\"}" ;;
   "ssm send-command") echo cmd-1 ;;
   "ssm get-command-invocation") next ssm ;;
-  "dms describe-table-statistics") cat "$STATE/tables" ;;
+  "dms describe-table-statistics") if [ -f "$STATE/tablestats" ]; then next tablestats; else cat "$STATE/tables"; fi ;;
   "cloudwatch list-metrics") cat "$STATE/metrics" ;;
   "cloudwatch get-metric-statistics")
     case "$*" in *CDCLatencySource*) echo '{"Datapoints": [{"Timestamp": "2026-12-09T10:00:00Z", "Maximum": 1.0}, {"Timestamp": "2026-12-09T10:01:00Z", "Maximum": 2.0}]}' ;;
@@ -63,24 +63,37 @@ chmod +x "$work/terraform" "$work/aws"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
-reset() { rm -f "$work"/*.n "$work"/log.* "$work"/exit.* "$work/no-legacy"; : > "$work/calls.log"; echo ready > "$work/status"; echo successful > "$work/conn"; }
+reset() { rm -f "$work"/*.n "$work"/log.* "$work"/exit.* "$work/no-legacy" "$work/tablestats"; : > "$work/calls.log"; echo ready > "$work/status"; echo successful > "$work/conn"; }
 target() { make -s -C "$repo" "$1" TF="$work/terraform" AWS="$work/aws" 2>&1; }
 calls() { cat "$work/calls.log"; }
 # called_before <pattern a> <pattern b>: the first call matching a comes before the first matching b.
 called_before() { local a b; a=$(grep -n -m1 -- "$1" "$work/calls.log" | cut -d: -f1); b=$(grep -n -m1 -- "$2" "$work/calls.log" | cut -d: -f1)
                   [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; }
-task_json() { # status pct loaded loading queued errored [start finish]
-  printf '{"ReplicationTaskIdentifier": "wikijs-migrate", "Status": "%s", "ReplicationTaskStats": {"FullLoadProgressPercent": %s, "TablesLoaded": %s, "TablesLoading": %s, "TablesQueued": %s, "TablesErrored": %s%s}}\n' \
-    "$1" "$2" "$3" "$4" "$5" "$6" "${7:+, \"FullLoadStartDate\": \"$7\", \"FullLoadFinishDate\": \"$8\"}"
+# task_json <status> [ReplicationTaskStartDate] [stale]: one describe-replication-tasks answer;
+# "stale" adds the task statistics DMS left from an earlier load (100%, its times).
+stale_stats=', "ReplicationTaskStats": {"FullLoadProgressPercent": 100, "TablesLoaded": 3, "TablesLoading": 0, "TablesQueued": 0, "TablesErrored": 0, "FullLoadStartDate": "2026-12-09T09:00:05Z", "FullLoadFinishDate": "2026-12-09T09:00:28.22Z"}'
+task_json() {
+  local stats=""; [ -z "${3:-}" ] || stats=$stale_stats
+  printf '{"ReplicationTaskIdentifier": "wikijs-migrate", "Status": "%s"%s%s}\n' "$1" \
+    "${2:+, \"ReplicationTaskStartDate\": \"$2\"}" "$stats"
 }
+# tbl <table> <state> [load start] [load end]: one table's statistics.
+tbl() { printf '{"TableName": "%s", "TableState": "%s"%s%s}' "$1" "$2" "${3:+, \"FullLoadStartTime\": \"$3\"}" "${4:+, \"FullLoadEndTime\": \"$4\"}"; }
+# tables <tbl>...: one describe-table-statistics answer, on one line.
+tables() { local IFS=,; echo "[$*]"; }
 export INTERVAL=0
 
 # --- migrate-start -------------------------------------------------------------
 
 # 1. First run: park, prepare, test both endpoints, start-replication, wait for the load.
 reset
-{ task_json ready 0 0 0 0 0; task_json starting 0 0 0 0 0; task_json running 40 12 2 16 0
-  task_json running 100 30 0 0 0 2026-12-09T10:00:00.000000-08:00 2026-12-09T10:01:05.500000-08:00; } > "$work/tasks"
+t0=2026-12-09T10:00:00.000000-08:00
+{ task_json ready; task_json starting; task_json running $t0; task_json running $t0; } > "$work/tasks"
+{ tables "$(tbl analytics "Table completed" 2026-12-09T10:00:01-08:00 2026-12-09T10:00:02-08:00)" \
+         "$(tbl pages "Full load" 2026-12-09T10:00:02-08:00)" "$(tbl users "Before load")"
+  tables "$(tbl analytics "Table completed" 2026-12-09T10:00:01-08:00 2026-12-09T10:00:02-08:00)" \
+         "$(tbl pages "Table completed" 2026-12-09T10:00:02-08:00 2026-12-09T10:01:00-08:00)" \
+         "$(tbl users "Table completed" 2026-12-09T10:00:30-08:00 2026-12-09T10:01:06.5-08:00)"; } > "$work/tablestats"
 echo '{"mode":"prepare","tables_emptied":30,"lob_columns_relaxed":16,"dms_fk_checks_off":true}' > "$work/log.prepare"
 out=$(target migrate-start) || fail "migrate-start: $out"
 grep -q "register-scalable-target .*--resource-id service/wikijs/wikijs .*--min-capacity 0" "$work/calls.log" || fail "not parked: $(calls)"
@@ -93,22 +106,47 @@ called_before "MODE.*prepare" "dms test-connection" || fail "endpoints tested be
 called_before "dms test-connection .*arn:tgt" "dms start-replication-task" || fail "started before the connection tests"
 grep -q "dms start-replication-task .*--start-replication-task-type start-replication" "$work/calls.log" || fail "first start type: $(calls)"
 ! grep -q "stop-replication-task" "$work/calls.log" || fail "stopped a task that was ready"
-grep -q "full load 40% (tables loaded 12, loading 2, queued 16)" <<<"$out" || fail "no progress: $out"
-grep -q "full load done: 30 tables in 65.50s" <<<"$out" || fail "no load time: $out"
+grep -q "starting: waiting for DMS to record this start" <<<"$out" || fail "no start wait: $out"
+grep -q "running: full load, 1 of 3 tables loaded" <<<"$out" || fail "no progress: $out"
+grep -q "full load done: 3 tables in 65.50s" <<<"$out" || fail "no load time: $out"
 grep -q '"tables_emptied":30' <<<"$out" || fail "prepare result not shown: $out"
-pass "migrate-start: parks Wiki.js, prepares RDS, tests both endpoints, starts, waits for 100%"
+pass "migrate-start: parks Wiki.js, prepares RDS, tests both endpoints, starts, waits for every table"
 
 # 2. A running task is stopped before prepare empties the tables; the restart reloads.
 reset; echo prepare > "$work/mode"
-{ task_json running 100 30 0 0 0; task_json running 100 30 0 0 0 2026-12-09T10:00:00Z 2026-12-09T10:00:30Z; } > "$work/tasks"
+{ task_json running 2026-12-09T09:00:00Z; task_json running 2026-12-09T10:00:00Z; } > "$work/tasks"
+tables "$(tbl pages "Table completed" 2026-12-09T10:00:01Z 2026-12-09T10:00:30Z)" > "$work/tablestats"
 out=$(target migrate-start) || fail "migrate-start (running): $out"
 called_before "dms stop-replication-task" "ecs run-task" || fail "prepare ran while the task was running: $(calls)"
 grep -q "dms wait replication-task-stopped" "$work/calls.log" || fail "did not wait for the stop"
 grep -q "start-replication-task-type reload-target" "$work/calls.log" || fail "restart must reload-target: $(calls)"
 pass "migrate-start: stops a running task first, then reload-target"
 
+# 2b. After a reload DMS can keep the previous load's task statistics (100%, old times) and,
+#     for a while, its start time and table rows (live run, #9): done only once every table
+#     has completed a load that began after this start; the time comes from those loads.
+reset
+old=2026-12-09T09:00:00Z; new=2026-12-09T10:00:00Z
+{ task_json stopped $old stale; task_json running $old stale; task_json running $new stale; } > "$work/tasks"
+{ tables "$(tbl analytics "Table completed" 2026-12-09T09:00:05Z 2026-12-09T09:00:10Z)" \
+         "$(tbl pages "Table completed" 2026-12-09T09:00:06Z 2026-12-09T09:00:20Z)" \
+         "$(tbl users "Table completed" 2026-12-09T09:00:07Z 2026-12-09T09:00:28.22Z)"
+  tables "$(tbl analytics "Table completed" 2026-12-09T10:00:10Z 2026-12-09T10:00:12Z)" \
+         "$(tbl pages "Table completed" 2026-12-09T10:00:11Z 2026-12-09T10:00:30Z)" \
+         "$(tbl users "Full load" 2026-12-09T10:00:31Z)"
+  tables "$(tbl analytics "Table completed" 2026-12-09T10:00:10Z 2026-12-09T10:00:12Z)" \
+         "$(tbl pages "Table completed" 2026-12-09T10:00:11Z 2026-12-09T10:00:30Z)" \
+         "$(tbl users "Table completed" 2026-12-09T10:00:31Z 2026-12-09T10:00:40.5Z)"; } > "$work/tablestats"
+out=$(target migrate-start) || fail "migrate-start (stale stats): $out"
+grep -q "start-replication-task-type reload-target" "$work/calls.log" || fail "must reload-target: $(calls)"
+grep -q "running: waiting for DMS to record this start" <<<"$out" || fail "trusted the previous start: $out"
+grep -q "running: full load, 0 of 3 tables loaded" <<<"$out" || fail "counted the previous load's tables: $out"
+grep -q "running: full load, 2 of 3 tables loaded" <<<"$out" || fail "no progress: $out"
+grep -q "full load done: 3 tables in 30.50s" <<<"$out" || fail "load time must come from this load: $out"
+pass "migrate-start: ignores the previous load's statistics after a reload"
+
 # 3. A failing prepare stops everything before DMS is touched.
-reset; task_json stopped 100 30 0 0 0 > "$work/tasks"
+reset; task_json stopped > "$work/tasks"
 echo 1 > "$work/exit.prepare"; echo 'migrate-task failed: no tables in schema public: start Wiki.js once' > "$work/log.prepare"
 if out=$(target migrate-start); then fail "accepted a failed prepare"; fi
 grep -q "start Wiki.js once" <<<"$out" || fail "prepare error not shown: $out"
@@ -116,7 +154,7 @@ grep -q "start Wiki.js once" <<<"$out" || fail "prepare error not shown: $out"
 pass "migrate-start: stops on a failed prepare, before testing or starting DMS"
 
 # 4. An endpoint that can't connect stops it before the start, with DMS's message.
-reset; task_json ready 0 0 0 0 0 > "$work/tasks"; echo failed > "$work/conn"
+reset; task_json ready > "$work/tasks"; echo failed > "$work/conn"
 if out=$(target migrate-start); then fail "accepted a failed connection"; fi
 grep -q "source endpoint: connection failed: timeout connecting to 10.10.1.5:5432" <<<"$out" || fail "connection error: $out"
 ! grep -q "start-replication-task" "$work/calls.log" || fail "started despite a failed connection"
@@ -124,11 +162,19 @@ pass "migrate-start: a failed endpoint test stops it with DMS's message"
 
 # 5. The task failing during the load fails the command with its reason.
 reset
-{ task_json ready 0 0 0 0 0; printf '%s\n' '{"Status": "failed", "StopReason": "Stop Reason FATAL_ERROR", "LastFailureMessage": "LOB truncated in pages.render"}'; } > "$work/tasks"
+{ task_json ready; printf '%s\n' '{"Status": "failed", "StopReason": "Stop Reason FATAL_ERROR", "LastFailureMessage": "LOB truncated in pages.render"}'; } > "$work/tasks"
 if out=$(target migrate-start); then fail "accepted a failed task"; fi
 grep -q "the task failed: Stop Reason FATAL_ERROR LOB truncated in pages.render" <<<"$out" || fail "failure reason: $out"
 grep -q "dms-tasks-wikijs" <<<"$out" || fail "should point at the task log group: $out"
 pass "migrate-start: a failed load reports DMS's reason and the log group"
+
+# 5b. A table in error fails it, naming the table.
+reset
+{ task_json ready; task_json running 2026-12-09T10:00:00Z; } > "$work/tasks"
+tables "$(tbl analytics "Table completed" 2026-12-09T10:00:01Z 2026-12-09T10:00:02Z)" "$(tbl pages "Table error" 2026-12-09T10:00:02Z)" > "$work/tablestats"
+if out=$(target migrate-start); then fail "accepted a table error"; fi
+grep -q "table(s) errored: pages; see 'make migrate-status'" <<<"$out" || fail "table error: $out"
+pass "migrate-start: a table in error fails it, naming the table"
 
 # --- migrate-stop ----------------------------------------------------------------
 

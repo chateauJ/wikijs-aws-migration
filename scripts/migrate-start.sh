@@ -7,7 +7,9 @@
 #      every Wiki.js table emptied in one statement (scripts/migrate-prepare.sql)
 #   4. test both endpoints from the replication instance (legacy over peering, RDS over TLS)
 #   5. start the task: start-replication the first time, reload-target after that
-#   6. wait until the full load is done and CDC is running; print how long the load took
+#   6. wait until the full load is done and CDC is running; print how long the load took.
+#      Judged from the table statistics: after a reload-target DMS can leave the task's own
+#      statistics at the previous load's 100% and times (seen live, #9).
 # Wiki.js stays parked: `make migrate-stop` finishes RDS and starts it again.
 # Optional: TF, AWS (binaries, for tests), REGION, DMS_DIR, COMPUTE (stack dirs),
 #   TIMEOUT (full-load wait, s, default 1800), INTERVAL (poll, s, default 15).
@@ -50,7 +52,9 @@ say "parking Wiki.js ($cluster/$svc: autoscaling min 0, desired 0)"
 "$AWS" ecs wait services-stable --region "$REGION" --cluster "$cluster" --services "$svc"
 
 # 2. A running task would load into tables that prepare is about to empty.
-status=$(field "$(task_json)" 'd["Status"]')
+j=$(task_json)
+status=$(field "$j" 'd["Status"]')
+previous_start=$(field "$j" 'd.get("ReplicationTaskStartDate")') # step 6 waits for a new one
 case "$status" in
   running|starting|resuming)
     say "stopping the running task first (status $status)"
@@ -90,31 +94,47 @@ say "starting the task ($start_type)"
 "$AWS" dms start-replication-task --region "$REGION" --replication-task-arn "$task" \
   --start-replication-task-type "$start_type" >/dev/null
 
-# 6. Wait for the full load.
-started=$SECONDS
+# 6. Wait for the full load: every table completed by a load that began after this start.
+# load_state <table statistics json> <task start>: "<tables> <loaded since the start>
+# <errored tables or -> <first table load start or -> <last table load end or ->".
+load_state() {
+  python3 -c '
+import json, sys
+from datetime import datetime
+tables, start = json.loads(sys.argv[1]), datetime.fromisoformat(sys.argv[2])
+fresh = [t for t in tables if t.get("TableState") == "Table completed" and t.get("FullLoadEndTime")
+         and datetime.fromisoformat(t.get("FullLoadStartTime") or "0001-01-01T00:00:00+00:00") >= start]
+errored = [t["TableName"] for t in tables if t.get("TableState") == "Table error"]
+first = min((t["FullLoadStartTime"] for t in fresh), key=datetime.fromisoformat, default="-")
+last = max((t["FullLoadEndTime"] for t in fresh), key=datetime.fromisoformat, default="-")
+print(len(tables), len(fresh), ",".join(errored) or "-", first, last)
+' "$1" "$2"
+}
+
+waited=$SECONDS
 while :; do
   j=$(task_json)
   st=$(field "$j" 'd["Status"]')
-  stats=$(field "$j" 'json.dumps(d.get("ReplicationTaskStats") or {})')
-  pct=$(field "$stats" 'd.get("FullLoadProgressPercent", 0)')
-  loaded=$(field "$stats" 'd.get("TablesLoaded", 0)')
-  loading=$(field "$stats" 'd.get("TablesLoading", 0)')
-  queued=$(field "$stats" 'd.get("TablesQueued", 0)')
-  errored=$(field "$stats" 'd.get("TablesErrored", 0)')
   case "$st" in
     failed|stopped)
       die "the task $st: $(field "$j" 'd.get("StopReason") or ""') $(field "$j" 'd.get("LastFailureMessage") or ""')
 see CloudWatch Logs group $("$TF" -chdir="$DMS_DIR" output -raw task_log_group)" ;;
   esac
-  [ "$errored" = 0 ] || die "$errored table(s) errored; see 'make migrate-status'"
-  if [ "$st" = running ] && [ "$pct" = 100 ] && [ "$loaded" -gt 0 ] && [ "$loading" = 0 ] && [ "$queued" = 0 ]; then
-    break
+  start=$(field "$j" 'd.get("ReplicationTaskStartDate")')
+  if [ -z "$start" ] || [ "$start" = "$previous_start" ]; then
+    say "$st: waiting for DMS to record this start"
+  else
+    stats=$("$AWS" dms describe-table-statistics --region "$REGION" --replication-task-arn "$task" \
+      --query 'TableStatistics' --output json)
+    read -r total loaded errored first last <<<"$(load_state "$stats" "$start")"
+    [ "$errored" = - ] || die "table(s) errored: $errored; see 'make migrate-status'"
+    [ "$st" = running ] && [ "$total" -gt 0 ] && [ "$loaded" = "$total" ] && break
+    say "$st: full load, $loaded of $total tables loaded"
   fi
-  say "$st: full load ${pct}% (tables loaded $loaded, loading $loading, queued $queued)"
-  [ $((SECONDS - started)) -lt "$TIMEOUT" ] || die "full load not done after ${TIMEOUT}s"
+  [ $((SECONDS - waited)) -lt "$TIMEOUT" ] || die "full load not done after ${TIMEOUT}s"
   sleep "$INTERVAL"
 done
 
-load_s=$(elapsed "$(field "$stats" 'd.get("FullLoadStartDate")')" "$(field "$stats" 'd.get("FullLoadFinishDate")')")
-say "full load done: $loaded tables in ${load_s:-?}s (DMS's own start/finish times); CDC is running"
+load_s=$(elapsed "$first" "$last")
+say "full load done: $total tables in ${load_s}s (first table's load start to last table's end); CDC is running"
 say "next: make verify-data (counts), make cdc-lag (CDC lag), make migrate-status"
