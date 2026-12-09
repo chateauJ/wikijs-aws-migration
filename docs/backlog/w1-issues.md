@@ -116,7 +116,7 @@ Source: [ADR-001](../adr/001-target-architecture.md), [ADR-002](../adr/002-cutov
 - [ ] `scripts/verify-data.sh`: row counts per table + page count, legacy vs. RDS
 **Out of scope:** DNS changes.
 **Done when:** counts match after full load; a page edited on legacy shows up on RDS within `[MEASURE: CDC lag]` seconds.
-**As built:** `dms.t3.small` (micro isn't orderable in us-west-2), and `DO_NOTHING` after one multi-table `TRUNCATE` instead of `TRUNCATE_BEFORE_LOAD` (per-table truncates hit the foreign keys); see `docs/notes/dms-migration.md` for these and the other deviations.
+**As built:** `dms.t3.small` (micro isn't orderable in us-west-2), and `DO_NOTHING` after one multi-table `TRUNCATE` instead of `TRUNCATE_BEFORE_LOAD` (per-table truncates hit the foreign keys); see `docs/notes/dms-migration.md` for these and the other deviations. Live run (2026-12-09): full load 19.31 s for 30 tables, counts, checksums and DMS validation all equal, CDC lag 1.06 s.
  
 ## #10 Cutover + rollback runbook, measurement and load tests
 **Context:** ADR-002 (traffic mode A); paths `docs/runbook/`, `scripts/`, `loadtest/`
