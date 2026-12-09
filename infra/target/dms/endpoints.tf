@@ -87,6 +87,13 @@ resource "aws_dms_certificate" "rds_ca" {
   certificate_pem = local.rds_ca_pem
 }
 
+locals {
+  # DMS's documented defaults, stated: the provider sends 0 for a numeric endpoint setting left
+  # unset, and DMS takes the 0 (statement timeout off; a 0 KB CSV file cap, see the target).
+  execute_timeout_s    = 60
+  csv_max_file_size_kb = 32768
+}
+
 resource "aws_dms_endpoint" "source" {
   endpoint_id   = "${local.name}-legacy"
   endpoint_type = "source"
@@ -107,6 +114,7 @@ resource "aws_dms_endpoint" "source" {
     # A LOB above lob_max_size_kb fails the task instead of arriving truncated.
     fail_tasks_on_lob_truncation = true
     map_boolean_as_boolean       = true # needs the same setting on the target endpoint
+    execute_timeout              = local.execute_timeout_s
   }
 
   depends_on = [aws_iam_role_policy.secrets]
@@ -131,6 +139,10 @@ resource "aws_dms_endpoint" "target" {
     # parallel, in no particular order (DMS docs, PostgreSQL target). The source enforced them.
     after_connect_script   = "SET session_replication_role = replica"
     map_boolean_as_boolean = true
+    execute_timeout        = local.execute_timeout_s
+    # The full load writes each table to CSV files of at most this many KB and COPYs them in.
+    # Unset, it reached DMS as 0 and the load spun on the first row of every non-empty table.
+    max_file_size = local.csv_max_file_size_kb
   }
 
   depends_on = [aws_iam_role_policy.secrets, aws_secretsmanager_secret_version.target]

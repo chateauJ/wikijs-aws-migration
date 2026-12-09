@@ -190,6 +190,15 @@ run "target_is_rds_verified_with_fk_checks_off" {
     condition     = one(aws_dms_endpoint.target.postgres_settings).after_connect_script == "SET session_replication_role = replica"
     error_message = "DMS's target sessions must skip FK checks: the full load runs tables in parallel, in any order."
   }
+
+  assert {
+    condition = (
+      one(aws_dms_endpoint.target.postgres_settings).max_file_size == 32768 &&
+      one(aws_dms_endpoint.target.postgres_settings).execute_timeout == 60 &&
+      one(aws_dms_endpoint.source.postgres_settings).execute_timeout == 60
+    )
+    error_message = "DMS's defaults must be stated (32 MB CSV files, 60 s statements): unset, the provider sends 0, and a 0 KB CSV cap stalls the full load."
+  }
 }
 
 run "task_is_a_stopped_full_load_and_cdc_of_the_wiki_tables" {
