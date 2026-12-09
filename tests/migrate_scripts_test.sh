@@ -223,6 +223,8 @@ echo '{"Metrics": [{"Dimensions": [{"Name": "ReplicationInstanceIdentifier", "Va
                    {"Dimensions": [{"Name": "ReplicationInstanceIdentifier", "Value": "wikijs"}, {"Name": "ReplicationTaskIdentifier", "Value": "TASKRESID"}]}]}' > "$work/metrics"
 out=$(NOW=2026-12-09T10:02:00+00:00 target migrate-status) || fail "migrate-status: $out"
 grep -q "task: *wikijs-migrate running" <<<"$out" || fail "task line: $out"
+grep -q "full load: *100% | tables loaded 30 loading 0 queued 0 errored 0" <<<"$out" || fail "full load line: $out"
+! grep -q "Traceback" <<<"$out" || fail "a helper crashed: $out"
 grep -q "tables: *2 Table completed" <<<"$out" || fail "tables line: $out"
 grep -q "validation: *1 Pending records, 1 Validated | failed records 0" <<<"$out" || fail "validation line: $out"
 grep -q "rows: *full load 45 | CDC inserts 1 updates 5 deletes 0" <<<"$out" || fail "rows line: $out"
@@ -231,7 +233,7 @@ grep -q "ReplicationTaskIdentifier,Value=TASKRESID" "$work/calls.log" && ! grep 
   || fail "must read this task's metrics only: $(calls)"
 grep -q "start-time 2026-12-09T09:52:00+00:00 --end-time 2026-12-09T10:02:00+00:00" "$work/calls.log" || fail "metric window"
 grep -q "Wiki.js: *desired 0, running 0 (parked for the migration)" <<<"$out" || fail "service line: $out"
-pass "migrate-status: task, tables, validation, this task's CDC latency, Wiki.js parked"
+pass "migrate-status: task, full load, tables, validation, this task's CDC latency, Wiki.js parked"
 
 # 15. Before CDC has published any metric.
 reset; echo '{"Metrics": []}' > "$work/metrics"

@@ -25,10 +25,9 @@ instance_id=$("$TF" -chdir="$DMS_DIR" output -raw replication_instance_id)
 j=$("$AWS" dms describe-replication-tasks --region "$REGION" \
   --filters "Name=replication-task-arn,Values=$task" --query 'ReplicationTasks[0]' --output json)
 echo "task:        $(field "$j" 'd["ReplicationTaskIdentifier"]') $(field "$j" 'd["Status"]') $(field "$j" '" ".join(x for x in (d.get("StopReason"), d.get("LastFailureMessage")) if x)')"
-echo "full load:   $(field "$j" '
-s = d.get("ReplicationTaskStats") or {}
-"{}% | tables loaded {} loading {} queued {} errored {}".format(*(s.get(k, 0) for k in
-  ("FullLoadProgressPercent", "TablesLoaded", "TablesLoading", "TablesQueued", "TablesErrored")))')"
+echo "full load:   $(field "$j" '"{}% | tables loaded {} loading {} queued {} errored {}".format(
+  *((d.get("ReplicationTaskStats") or {}).get(k, 0) for k in
+    ("FullLoadProgressPercent", "TablesLoaded", "TablesLoading", "TablesQueued", "TablesErrored")))')"
 
 tables=$("$AWS" dms describe-table-statistics --region "$REGION" --replication-task-arn "$task" \
   --query 'TableStatistics' --output json 2>/dev/null || echo '[]')
