@@ -10,8 +10,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/make-down-test.XXXXXX")
 cleanup() {
   rm -f "$work/terraform" "$work/aws" "$work/tf.log" \
         "$work/legacy/main.tf" "$work/legacy/.deployed" "$work/network/main.tf" \
-        "$work/target/data/main.tf" "$work/target/data/.deployed"
-  rmdir "$work/legacy" "$work/network" "$work/target/data" "$work/target" "$work" 2>/dev/null || true
+        "$work/target/data/main.tf" "$work/target/data/.deployed" \
+        "$work/target/dms/main.tf" "$work/target/dms/.deployed"
+  rmdir "$work/legacy" "$work/network" "$work/target/data" "$work/target/dms" "$work/target" "$work" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -111,13 +112,23 @@ pass "SNAPSHOT=1 sets a timestamped final snapshot before destroy"
 # 8. After a data (or compute) destroy, the INACTIVE wikijs task definitions are deleted.
 : > "$log"
 out=$(mk down DOWN_STACKS="$work/target/data")
-grep -q "deleting 2 inactive wikijs task definition" <<<"$out" || fail "no cleanup message, got: $out"
-for fam in wikijs wikijs-db-bootstrap; do
+grep -q "deleting 3 inactive wikijs task definition" <<<"$out" || fail "no cleanup message, got: $out"
+for fam in wikijs wikijs-db-bootstrap wikijs-migrate; do
   grep -q "^aws ecs list-task-definitions --status INACTIVE --family-prefix $fam " "$log" || fail "did not list INACTIVE $fam revisions"
 done
-grep -q "^aws ecs delete-task-definitions .*--task-definitions arn:aws:ecs:us-west-2:1:task-definition/wikijs:1 arn:aws:ecs:us-west-2:1:task-definition/wikijs-db-bootstrap:1" "$log" \
+grep -q "^aws ecs delete-task-definitions .*--task-definitions arn:aws:ecs:us-west-2:1:task-definition/wikijs:1 arn:aws:ecs:us-west-2:1:task-definition/wikijs-db-bootstrap:1 arn:aws:ecs:us-west-2:1:task-definition/wikijs-migrate:1" "$log" \
   || fail "delete call: $(grep '^aws' "$log")"
 destroy_line=$(grep -n -- "-chdir=$work/target/data destroy" "$log" | cut -d: -f1)
 list_line=$(grep -n "list-task-definitions" "$log" | head -1 | cut -d: -f1)
 [[ "$destroy_line" -lt "$list_line" ]] || fail "cleanup must run after the destroy"
 pass "inactive task definitions deleted after the data/compute destroy"
+
+# 9. Destroying only the dms stack (it owns the wikijs-migrate family) also purges them.
+mkdir -p "$work/target/dms"
+touch "$work/target/dms/main.tf" "$work/target/dms/.deployed"
+: > "$log"
+out=$(mk down DOWN_STACKS="$work/target/dms")
+grep -q -- "-chdir=$work/target/dms destroy" "$log" || fail "dms stack not destroyed"
+grep -q "^aws ecs list-task-definitions --status INACTIVE --family-prefix wikijs-migrate " "$log" \
+  || fail "dms destroy did not purge wikijs-migrate revisions: $(grep '^aws' "$log" || true)"
+pass "a dms destroy purges the inactive wikijs-migrate task definitions"

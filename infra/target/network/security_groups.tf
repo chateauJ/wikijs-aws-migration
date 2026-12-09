@@ -146,6 +146,17 @@ resource "aws_vpc_security_group_egress_rule" "dms_to_legacy" {
   cidr_ipv4         = data.aws_vpc.legacy[0].cidr_block
 }
 
+# DMS reads its endpoint logins from Secrets Manager and writes task logs to CloudWatch Logs,
+# both through the interface endpoints (no NAT), like the Fargate tasks (#9).
+resource "aws_vpc_security_group_egress_rule" "dms_to_endpoints" {
+  security_group_id            = aws_security_group.dms.id
+  description                  = "HTTPS to interface VPC endpoints (Secrets Manager, CloudWatch Logs)"
+  ip_protocol                  = "tcp"
+  from_port                    = 443
+  to_port                      = 443
+  referenced_security_group_id = aws_security_group.endpoints.id
+}
+
 # Interface endpoints
 resource "aws_vpc_security_group_ingress_rule" "endpoints_from_app" {
   security_group_id            = aws_security_group.endpoints.id
@@ -154,4 +165,13 @@ resource "aws_vpc_security_group_ingress_rule" "endpoints_from_app" {
   from_port                    = 443
   to_port                      = 443
   referenced_security_group_id = aws_security_group.app.id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "endpoints_from_dms" {
+  security_group_id            = aws_security_group.endpoints.id
+  description                  = "HTTPS from the DMS replication instance"
+  ip_protocol                  = "tcp"
+  from_port                    = 443
+  to_port                      = 443
+  referenced_security_group_id = aws_security_group.dms.id
 }

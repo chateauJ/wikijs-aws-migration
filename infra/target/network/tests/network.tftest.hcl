@@ -96,8 +96,16 @@ run "security_group_chain" {
   }
 
   assert {
-    condition     = aws_vpc_security_group_ingress_rule.endpoints_from_app.referenced_security_group_id == aws_security_group.app.id
-    error_message = "Endpoints must accept 443 from the app group only."
+    condition = (
+      toset([
+        aws_vpc_security_group_ingress_rule.endpoints_from_app.referenced_security_group_id,
+        aws_vpc_security_group_ingress_rule.endpoints_from_dms.referenced_security_group_id,
+      ]) == toset([aws_security_group.app.id, aws_security_group.dms.id]) &&
+      aws_vpc_security_group_ingress_rule.endpoints_from_dms.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.dms_to_endpoints.referenced_security_group_id == aws_security_group.endpoints.id &&
+      aws_vpc_security_group_egress_rule.dms_to_endpoints.from_port == 443
+    )
+    error_message = "Endpoints must accept 443 from the app and DMS groups only (DMS reads its logins from Secrets Manager)."
   }
 
   assert {
@@ -108,6 +116,7 @@ run "security_group_chain" {
         aws_vpc_security_group_egress_rule.app_to_endpoints,
         aws_vpc_security_group_egress_rule.app_to_s3,
         aws_vpc_security_group_egress_rule.dms_to_rds,
+        aws_vpc_security_group_egress_rule.dms_to_endpoints,
       ] : r.cidr_ipv4 == null
     ])
     error_message = "No egress rule may open a CIDR (least egress, no 0.0.0.0/0)."

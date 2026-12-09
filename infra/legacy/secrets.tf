@@ -30,7 +30,12 @@ resource "aws_secretsmanager_secret" "db" {
 resource "aws_secretsmanager_secret_version" "db" {
   for_each = local.db_logins
 
-  secret_id                = aws_secretsmanager_secret.db[each.key].id
-  secret_string_wo         = jsonencode({ username = each.key, password = ephemeral.random_password.db[each.key].result })
+  secret_id = aws_secretsmanager_secret.db[each.key].id
+  # The DMS source endpoint (#9) reads its whole connection from the secret, so the dms one
+  # also carries the host's private IP (reached over peering) and the port.
+  secret_string_wo = jsonencode(merge(
+    { username = each.key, password = ephemeral.random_password.db[each.key].result },
+    each.key == "dms" ? { host = aws_network_interface.host.private_ip, port = 5432 } : {},
+  ))
   secret_string_wo_version = 1
 }
