@@ -20,7 +20,7 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 cid=$(docker run -d --rm -e POSTGRES_PASSWORD=test-only "$image")
-trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+trap 'docker rm -f -v "$cid" >/dev/null 2>&1 || true' EXIT # -v: also its anonymous data volume
 for _ in $(seq 1 60); do docker exec "$cid" pg_isready -U postgres -q 2>/dev/null && break; sleep 1; done
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
