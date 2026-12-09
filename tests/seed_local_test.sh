@@ -29,7 +29,8 @@ psql() { docker compose -p "$SEED_PROJECT" --env-file "$SEED_ENV_FILE" -f "$repo
   exec -T db psql -U wikijs -d wiki -X -A -t -c "$1"; }
 
 "$repo/seed/local.sh" up >"$work/up.log" 2>&1 || { cat "$work/up.log" >&2; fail "seed/local.sh up failed"; }
-[ "$(stat -f %Lp "$SEED_ENV_FILE" 2>/dev/null || stat -c %a "$SEED_ENV_FILE")" = 600 ] || fail "the env file is readable by others"
+mode=$(python3 -c 'import os, sys; print(format(os.stat(sys.argv[1]).st_mode & 0o777, "o"))' "$SEED_ENV_FILE") # BSD and GNU stat differ
+[ "$mode" = 600 ] || fail "the env file has mode $mode, not 600"
 
 # 1. Fresh Wiki.js in setup mode.
 out=$(make -s -C "$repo" seed WIKI_URL="$url" 2>&1) || fail "first seed failed: $out"
