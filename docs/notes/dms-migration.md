@@ -43,7 +43,7 @@ For the cutover (#10, ADR-002), a write freeze on legacy and a `make cdc-lag` go
 - It has `USAGE, CREATE` on `awsdms`.
 - Finalize sets it to `NOLOGIN`, so it only works while a migration runs.
 
-## Deviations from the backlog text (need Jason's OK)
+## Deviations from the backlog text (all five accepted by Jason, 2026-12-09)
 1. **`dms.t3.small`, not `dms.t3.micro`.** Micro can't be ordered in us-west-2. The ADR-001 cost row is updated (DMS ≈ $0.04/hr; total ≈ $0.23–0.26/hr).
 2. **`DO_NOTHING` plus one `TRUNCATE`, not `TRUNCATE_BEFORE_LOAD`.** DMS truncates table by table, and Postgres refuses to truncate a table that another table's foreign key references. Instead, `migrate-prepare.sql` empties every table in `public` in a single `TRUNCATE ... RESTART IDENTITY`, and the task uses `DO_NOTHING`. The effect is the same: the tables Wiki.js created, with their keys, defaults and sequences, are kept and emptied.
 3. **NOT NULL is lifted on LOB columns during the migration.** In limited LOB mode, DMS inserts each row with its LOBs empty, then updates them. So Wiki.js's `NOT NULL` columns of type text, json, jsonb, xml and bytea (outside primary keys) would reject the insert. Prepare records and drops those constraints, and finalize restores them; finalize fails, naming the column, if a NULL is left. Seen in the local emulation, not yet live.
