@@ -351,21 +351,21 @@ pass "probe run: logs status and backend per request (000/none when no answer), 
 
 # --- site-check ------------------------------------------------------------------------------------------
 
-# A seed fixture: three pages, one with a path Wiki.js would read as locale `it`, and an asset.
+# A seed fixture: three pages (one with `path:` in its body too) and an asset.
 mkdir -p "$work/seed/pages/a" "$work/seed/assets"
 printf -- '---\ntitle: Home\npath: home\n---\nBody\n' > "$work/seed/pages/home.md"
-printf -- '---\ntitle: X\npath: it/runbooks/x\n---\npath: not/front-matter\n' > "$work/seed/pages/a/x.md"
+printf -- '---\ntitle: X\npath: ops/runbooks/x\n---\npath: not/front-matter\n' > "$work/seed/pages/a/x.md"
 printf -- '---\ntitle: Y\npath: clinical/sops/y\n---\nBody\n' > "$work/seed/pages/a/y.md"
 : > "$work/seed/assets/logo.png"
 export SEED_DIR="$work/seed"
-[ "$(seed_paths "$SEED_DIR" | tr '\n' ' ')" = "/ /clinical/sops/y /en/it/runbooks/x /home /logo.png " ] || fail "seed_paths: $(seed_paths "$SEED_DIR")"
-pass "seed_paths: /, each page by its front-matter path (explicit locale when Wiki.js would read one), each asset"
+[ "$(seed_paths "$SEED_DIR" | tr '\n' ' ')" = "/ /clinical/sops/y /home /ops/runbooks/x /logo.png " ] || fail "seed_paths: $(seed_paths "$SEED_DIR")"
+pass "seed_paths: /, each page by its front-matter path, each asset"
 
 # 18. Every seed path through VIA.
 reset
 out=$(EXPECT=cloudfront SITE_HOST=wiki.example.dev VIA=d111.cloudfront.net CURL="$work/bin/curl" "$repo/scripts/site-check.sh") || fail "site-check: $out"
 [ "$(wc -l < "$work/curl.log" | tr -d ' ')" = 5 ] || fail "requests: $(cat "$work/curl.log")"
-grep -q -- "--connect-to ::d111.cloudfront.net .*https://wiki.example.dev/en/it/runbooks/x$" "$work/curl.log" || fail "locale-like path: $(cat "$work/curl.log")"
+grep -q -- "--connect-to ::d111.cloudfront.net .*https://wiki.example.dev/ops/runbooks/x$" "$work/curl.log" || fail "page path: $(cat "$work/curl.log")"
 grep -q "https://wiki.example.dev/logo.png$" "$work/curl.log" && grep -q "https://wiki.example.dev/$" "$work/curl.log" || fail "logo or /"
 grep -q "all 5 seed paths .* answered 200 from cloudfront" <<<"$out" || fail "site-check message: $out"
 # 19. The wrong backend, or a 404, fails and names the path.
@@ -405,7 +405,7 @@ echo '{"metrics": {"http_reqs": {"count": 360}, "http_req_duration": {"med": 40.
 out=$(target loadtest LABEL=legacy DOCKER="$work/bin/docker" DOMAIN=example.dev) || fail "loadtest: $out"
 grep -qx "grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276" "$work/docker.args" || fail "image: $(cat "$work/docker.args")"
 grep -qx "EXPECT=caddy" "$work/docker.args" && grep -qx "BASE_URL=https://wiki.example.dev" "$work/docker.args" || fail "env: $(cat "$work/docker.args")"
-grep -qx "URLS=/,/clinical/sops/y,/en/it/runbooks/x,/home,/logo.png" "$work/docker.args" || fail "URLS: $(grep URLS "$work/docker.args")"
+grep -qx "URLS=/,/clinical/sops/y,/home,/ops/runbooks/x,/logo.png" "$work/docker.args" || fail "URLS: $(grep URLS "$work/docker.args")"
 grep -qx "$repo/seed/letsencrypt-staging-roots.pem:/staging-roots/le-staging.pem:ro" "$work/docker.args" || fail "staging roots from the repo's seed/"
 grep -qx "SSL_CERT_DIR=/staging-roots" "$work/docker.args" && grep -q "letsencrypt-staging-roots.pem:/staging-roots/le-staging.pem:ro" "$work/docker.args" || fail "staging roots"
 [ -f "$work/results/k6-legacy.json" ] || fail "no k6-legacy.json"

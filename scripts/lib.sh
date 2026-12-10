@@ -67,8 +67,7 @@ ca_bundle() {
 
 # seed_paths <seed dir>: the site paths the seed (#4) creates, one per line: /, each page's
 # front-matter `path:` (sorted), then each asset under assets/ (uploaded to the root folder).
-# Wiki.js 2 reads a first segment of two letters (or xx-yy) as a locale, so /it/runbooks/x is
-# page runbooks/x in locale it, a 404: such a page gets its explicit locale, /en/it/runbooks/x.
+# Page paths are served as they are: seed/load.js refuses paths Wiki.js would not (#31).
 seed_paths() {
   python3 - "$1" <<'PY'
 import os, re, sys
@@ -80,8 +79,7 @@ for root, _, files in os.walk(os.path.join(d, "pages")):
             front = open(os.path.join(root, f), encoding="utf-8").read().split("---", 2)
             m = re.search(r"^path:\s*['\"]?([^'\"\s]+)", front[1] if len(front) == 3 else "", re.M)
             if m:
-                p = m.group(1)
-                pages.append(("/en/" if re.fullmatch(r"[a-z]{2}(-[a-z]{2})?", p.split("/")[0], re.I) else "/") + p)
+                pages.append("/" + m.group(1))
 assets = os.path.join(d, "assets")
 files = sorted(f for f in os.listdir(assets) if not f.startswith(".")) if os.path.isdir(assets) else []
 if pages:
