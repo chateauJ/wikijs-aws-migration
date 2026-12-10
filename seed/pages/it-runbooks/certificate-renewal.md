@@ -1,6 +1,6 @@
 ---
 title: TLS Certificate Renewal
-path: it/runbooks/certificate-renewal
+path: it-ops/runbooks/certificate-renewal
 description: Handling certificate expiry alerts for internal and public services.
 tags: [it, runbook, tls]
 ---

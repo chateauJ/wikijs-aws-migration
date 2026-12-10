@@ -35,6 +35,17 @@ const SLUG = '[a-z0-9]+(?:-[a-z0-9]+)*'
 const PATH_RE = new RegExp(`^${SLUG}(?:/${SLUG})*$`)
 const TAG_RE = new RegExp(`^${SLUG}$`)
 const ASSET_RE = /^[a-z0-9][a-z0-9._-]*\.[a-z0-9]+$/
+// Wiki.js 2.5 (server/helpers/page.js isReservedPath, app/data.yml reservedPaths) won't serve a
+// page whose first path segment is one character (its route prefixes: /e/ edit, /h/ history, ...),
+// looks like a locale (xx or xx-yy: /it/runbooks/x is page runbooks/x in locale `it`, a 404), or
+// is a reserved name. Its API still creates such a page, which then 404s at its own URL.
+const LOCALE_SEGMENT_RE = /^[a-z]{2}(-[a-z]{2})?$/i
+const RESERVED_SEGMENTS = ['login', 'logout', 'register', 'verify', 'favicons', 'fonts', 'img', 'js', 'svg']
+
+function reservedPath (p) {
+  const first = p.split('/')[0]
+  return first.length <= 1 || LOCALE_SEGMENT_RE.test(first) || RESERVED_SEGMENTS.includes(first)
+}
 
 // --- Seed files -----------------------------------------------------------------------------
 
@@ -74,6 +85,10 @@ function validatePage (p) {
   if (!p.title) bad('title is missing')
   if (!p.description) bad('description is missing')
   if (!PATH_RE.test(p.path)) bad(`path "${p.path}" must be lowercase words joined by - and /`)
+  if (reservedPath(p.path)) {
+    bad(`path "${p.path}": Wiki.js reserves a first segment of one character, of two letters or xx-yy (a locale), ` +
+      `or one of ${RESERVED_SEGMENTS.join(', ')}; the page would 404 at /${p.path}`)
+  }
   if (p.tags.length === 0) bad('tags is missing (an inline list: [a, b])')
   for (const t of p.tags) if (!TAG_RE.test(t)) bad(`tag "${t}" must be lowercase words joined by - (Wiki.js lowercases tags)`)
   if (new Set(p.tags).size !== p.tags.length) bad('a tag is listed twice')
@@ -354,6 +369,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  BANNER, MAX_CONTENT_BYTES, parsePage, loadSeed, pinnedLookup, nodeTransport, gql, siteState,
+  BANNER, MAX_CONTENT_BYTES, reservedPath, parsePage, loadSeed, pinnedLookup, nodeTransport, gql, siteState,
   authenticate, seedPages, seedAssets, multipart, pathCheck, main
 }

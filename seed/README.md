@@ -20,7 +20,7 @@ tags: [clinical, sop, escalation]
 # Calling the Rapid Response Team
 ...
 ```
-- `path`: lowercase words joined by `-` and `/`, no leading slash; unique across the seed. `home` is the site's start page.
+- `path`: lowercase words joined by `-` and `/`, no leading slash; unique across the seed. `home` is the site's start page. The first segment can't be one Wiki.js reserves: one character, two letters or `xx-yy` (read as a locale: `/it/runbooks/x` would be page `runbooks/x` in Italian, a 404), or `login`, `logout`, `register`, `verify`, `favicons`, `fonts`, `img`, `js`, `svg`. The loader refuses them.
 - `tags`: an inline list of lowercase words (Wiki.js lowercases tags anyway).
 - Content stays under 64 KB per page: DMS copies it in limited LOB mode capped at 128 KB (#9), and the rendered HTML is larger than the Markdown.
 - Links between pages use absolute paths (`[Fall Prevention](/clinical/sops/fall-prevention)`); `make test` checks that each one resolves to a seed page or asset.

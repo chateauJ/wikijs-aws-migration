@@ -1,6 +1,6 @@
 ---
 title: Clinical Label Printer Queue Stuck
-path: it/runbooks/label-printer-queue
+path: it-ops/runbooks/label-printer-queue
 description: Clearing a stuck specimen or wristband label printer queue on a clinical unit.
 tags: [it, runbook, printing]
 ---
