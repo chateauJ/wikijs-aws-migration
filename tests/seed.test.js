@@ -298,7 +298,8 @@ test('nodeTransport sends method, body and headers, and WIKI_CONNECT_IP pins the
     // .invalid never resolves, so only the pinned address can be reached.
     const transport = seed.nodeTransport({ WIKI_URL: `http://wiki.invalid:${port}`, WIKI_CONNECT_IP: '127.0.0.1' })
     const res = await transport('POST', '/graphql', { headers: { 'content-type': 'application/json' }, body: '{"query":"x"}' })
-    assert.deepEqual(res, { status: 200, body: '{"ok":true}' })
+    assert.deepEqual({ status: res.status, body: res.body }, { status: 200, body: '{"ok":true}' })
+    assert.equal(res.headers['content-length'], '11') // the answer's headers come back too (#10)
     assert.deepEqual(seen, { method: 'POST', url: '/graphql', host: `wiki.invalid:${port}`, type: 'application/json', body: '{"query":"x"}' })
   } finally {
     server.close()

@@ -46,13 +46,14 @@ TF_STACKS = $(BOOTSTRAP) $(FOUNDATION) $(patsubst %/,%,$(sort $(dir $(wildcard i
 .PHONY: help bootstrap backend check-account-budget foundation-plan foundation-up down \
         db-bootstrap edge-check \
         fmt validate test cost legacy-up target-up seed seed-local-up seed-local-down mirror-image \
-        migrate-start migrate-status migrate-stop verify-data cdc-lag cutover rollback
+        migrate-start migrate-status migrate-stop verify-data cdc-lag \
+        cutover rollback dns-weights probe probe-summary site-check loadtest edit-check
 
 help:
 	@echo "Persistent:  bootstrap foundation-plan foundation-up"
 	@echo "Per session: legacy-up target-up edge-check down"
 	@echo "Data:        seed seed-local-up seed-local-down mirror-image migrate-start migrate-status migrate-stop verify-data cdc-lag"
-	@echo "Cutover:     cutover rollback"
+	@echo "Cutover:     probe loadtest cutover site-check edit-check probe-summary rollback dns-weights (docs/runbook/cutover.md)"
 	@echo "Checks:      fmt validate test cost"
 
 ## --- Persistent stacks -------------------------------------------------------
@@ -315,6 +316,7 @@ test:
 	./tests/edge_check_test.sh
 	./tests/migrate_sql_test.sh
 	./tests/migrate_scripts_test.sh
+	./tests/cutover_scripts_test.sh
 	./tests/seed_script_test.sh
 	./tests/seed_local_test.sh
 
@@ -325,7 +327,31 @@ cost:
 	fi; \
 	for s in $(TF_STACKS); do echo "== $$s"; infracost breakdown --path "$$s" || exit 1; done
 
-## --- Later issues (stubs) ----------------------------------------------------
+## --- Cutover (#10, ADR-002 mode A) --------------------------------------------
+# The order, gates and rollback are in docs/runbook/cutover.md. Each rehearsal's evidence goes
+# to RESULTS (a directory per day): timeline.log (cutover and rollback steps), probe.log,
+# k6-legacy.json and k6-target.json.
+#   probe          one GET a second to https://wiki.<domain>, logging who answered; Ctrl-C ends it
+#   loadtest       k6 (LABEL=legacy before the cutover, LABEL=target after; RATE, DURATION)
+#   cutover        gates, write freeze, CDC drain, migrate-stop, target check, weight flip
+#                  (FROM=<step> resumes: gates freeze drain finish check flip)
+#   site-check     every seed page and asset answers 200 from EXPECT=cloudfront|caddy
+#   edit-check     a scripted admin save (MODE=save) or a check that it's gone (MODE=absent),
+#                  answered by EXPECT=cloudfront|caddy
+#   probe-summary  read downtime, write window (< 300 s) and data-loss window from the logs
+#   rollback       weights back to legacy, legacy unfrozen, data-loss window logged
+#   dns-weights    the two records' current weights
+RESULTS  ?= loadtest/results/$(shell date +%Y-%m-%d)
+FROM     ?= gates
+RATE     ?= 3
+DURATION ?= 2m
+CUTOVER_ENV = $(MIGRATE_ENV) EDGE=$(EDGE) RESULTS=$(RESULTS)
 
-cutover:        ; @echo "cutover: not implemented yet (#10)" >&2; exit 1
-rollback:       ; @echo "rollback: not implemented yet (#10)" >&2; exit 1
+cutover:       ; @$(CUTOVER_ENV) FROM=$(FROM) ./scripts/cutover.sh
+rollback:      ; @$(CUTOVER_ENV) ./scripts/rollback.sh
+dns-weights:   ; @$(CUTOVER_ENV) ./scripts/dns-weights.sh show
+probe:         ; @SITE_HOST=wiki.$(DOMAIN) ./scripts/probe.sh run $(RESULTS)/probe.log
+probe-summary: ; @./scripts/probe.sh summary $(RESULTS)/probe.log $(RESULTS)/timeline.log
+site-check:    ; @EXPECT=$(EXPECT) SITE_HOST=wiki.$(DOMAIN) ./scripts/site-check.sh
+edit-check:    ; @MODE=$(MODE) EXPECT=$(EXPECT) RESULTS=$(RESULTS) SITE_HOST=wiki.$(DOMAIN) TF="$(TF)" AWS="$(AWS)" LEGACY=$(LEGACY) ./scripts/edit-check.sh
+loadtest:      ; @LABEL=$(LABEL) RESULTS=$(RESULTS) SITE_HOST=wiki.$(DOMAIN) RATE=$(RATE) DURATION=$(DURATION) ./scripts/loadtest.sh

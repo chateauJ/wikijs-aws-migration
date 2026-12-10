@@ -28,7 +28,7 @@ variable "rate_limit" {
 }
 
 variable "aws_weight" {
-  description = "Weight of the `aws` record. Stays 0 in #8; the cutover (#10) changes weights."
+  description = "Weight of the `aws` record at create. Later changes are ignored: `make cutover`/`make rollback` (#10) own the weight."
   type        = number
   default     = 0
 

@@ -12,4 +12,10 @@ resource "aws_route53_record" "legacy" {
   weighted_routing_policy {
     weight = 100
   }
+
+  # The cutover owns the weight after create (#10): `make cutover` / `make rollback` flip both
+  # records in one Route 53 change batch, and an apply must not flip them back.
+  lifecycle {
+    ignore_changes = [weighted_routing_policy]
+  }
 }

@@ -9,9 +9,13 @@
 # through SQL, as a stand-in for an editor's save: it changes the page's content column (a
 # LOB) and updatedAt, not Wiki.js's render. With writes frozen on legacy, a marker that
 # arrives also proves CDC has applied everything committed before it (DMS applies in commit
-# order), which is the cutover's drain check (ADR-002).
+# order), which is the cutover's drain check (ADR-002); the edit gets through the freeze.
+# BEFORE_EDIT=<command> runs once the watcher polls, right before the edit: `make cutover`
+# freezes legacy there (scripts/legacy-freeze.sh), so the watcher's start (a Fargate launch)
+# falls before the write freeze, not inside the write window.
 # Optional: TF, AWS (binaries, for tests), REGION, DMS_DIR, LEGACY (stack dirs),
-#   TIMEOUT (watch, s, default 180), WARMUP (s between task start and the edit, default 8).
+#   TIMEOUT (watch, s, default 180), WARMUP (s between task start and the edit, default 8),
+#   BEFORE_EDIT.
 set -euo pipefail
 
 TF=${TF:-terraform}
@@ -36,10 +40,16 @@ stop_watch() { "$AWS" ecs stop-task --region "$REGION" --cluster "$cluster" --ta
 say "watcher ${task_arn##*/} started, waiting for it to run"
 "$AWS" ecs wait tasks-running --region "$REGION" --cluster "$cluster" --tasks "$task_arn" || { stop_watch; exit 1; }
 sleep "$WARMUP"
+if [ -n "${BEFORE_EDIT:-}" ]; then
+  "$BEFORE_EDIT" || { stop_watch; echo "cdc-lag: BEFORE_EDIT ($BEFORE_EDIT) failed" >&2; exit 1; }
+fi
 
 edit=$(mktemp "${TMPDIR:-/tmp}/cdc-lag.XXXXXX")
 trap 'rm -f "$edit"' EXIT
+# The SET lets the marker through the cutover's write freeze (legacy-freeze.sql), which only
+# changes the database's default; it changes nothing when legacy isn't frozen.
 cat > "$edit" <<SQL
+SET default_transaction_read_only = off;
 UPDATE pages
 SET content = regexp_replace(coalesce(content, ''), E'\\n<!-- cdc-probe-[^>]* -->\$', '') || E'\\n<!-- $marker -->',
     "updatedAt" = to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
