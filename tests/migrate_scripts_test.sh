@@ -258,6 +258,19 @@ grep -q "legacy has no pages" <<<"$out" || fail "no-pages message: $out"
 grep -q "ecs stop-task .*--task arn:aws:ecs:us-west-2:111122223333:task/wikijs/t1" "$work/calls.log" || fail "watcher left running"
 pass "cdc-lag: with no page to edit, stops the watcher and explains"
 
+# 13b. BEFORE_EDIT (the cutover's freeze) runs once the watcher runs, before the edit; if it
+#      fails, the watcher is stopped and nothing is edited.
+reset; ssm_ok "1|2026-12-09T10:00:00.250000Z" > "$work/ssm"
+echo '{"mode":"watch","marker":"m","page_id":1,"first_poll_at":"2026-12-09T09:59:58.000000Z","seen_at":"2026-12-09T10:00:02.090000Z","polls":41}' > "$work/log.watch"
+printf '#!/usr/bin/env bash\necho "aws hook" >> "%s/calls.log"\n[ ! -f "%s/hook-fails" ]\n' "$work" "$work" > "$work/hook"; chmod +x "$work/hook"
+out=$(WARMUP=0 BEFORE_EDIT="$work/hook" target cdc-lag) || fail "cdc-lag with BEFORE_EDIT: $out"
+called_before "ecs wait tasks-running" "aws hook" && called_before "aws hook" "ssm send-command" || fail "hook order: $(calls)"
+reset; touch "$work/hook-fails"
+out=$(WARMUP=0 BEFORE_EDIT="$work/hook" target cdc-lag) && fail "cdc-lag passed a failed BEFORE_EDIT"
+grep -q "BEFORE_EDIT .* failed" <<<"$out" && grep -q "ecs stop-task" "$work/calls.log" && ! grep -q "ssm send-command" "$work/calls.log" || fail "failed hook: $out $(calls)"
+rm -f "$work/hook-fails"
+pass "cdc-lag: BEFORE_EDIT runs between the watcher's start and the edit; a failure stops the watcher"
+
 # --- migrate-status ----------------------------------------------------------------
 
 # 14. Status, tables, validation, CDC latency for this task's dimension, Wiki.js parked.

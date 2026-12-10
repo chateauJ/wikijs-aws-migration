@@ -137,7 +137,7 @@ function pinnedLookup (ip) {
   }
 }
 
-// transport(method, path, {headers, body}) -> {status, body}
+// transport(method, path, {headers, body}) -> {status, headers, body}
 function nodeTransport (env) {
   const base = new URL(env.WIKI_URL)
   const client = base.protocol === 'https:' ? https : http
@@ -153,7 +153,7 @@ function nodeTransport (env) {
     }, (res) => {
       const chunks = []
       res.on('data', (c) => chunks.push(c))
-      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }))
       res.on('error', reject)
     })
     req.on('timeout', () => req.destroy(new Error(`${method} ${pathname} timed out`)))
@@ -369,6 +369,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  BANNER, MAX_CONTENT_BYTES, reservedPath, parsePage, loadSeed, pinnedLookup, nodeTransport, gql, siteState,
-  authenticate, seedPages, seedAssets, multipart, pathCheck, main
+  BANNER, LOCALE, MAX_CONTENT_BYTES, reservedPath, parsePage, loadSeed, pinnedLookup, nodeTransport, gql, check,
+  siteState, authenticate, seedPages, seedAssets, multipart, pathCheck, main, LIST_PAGES, GET_PAGE, UPDATE_PAGE
 }

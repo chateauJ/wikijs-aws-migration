@@ -17,4 +17,10 @@ resource "aws_route53_record" "aws" {
     zone_id                = aws_cloudfront_distribution.wiki.hosted_zone_id
     evaluate_target_health = false # not supported for CloudFront aliases
   }
+
+  # The cutover owns the weight after create (#10): `make cutover` / `make rollback` flip both
+  # records in one Route 53 change batch, and an apply must not flip them back.
+  lifecycle {
+    ignore_changes = [weighted_routing_policy]
+  }
 }
