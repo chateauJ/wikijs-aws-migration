@@ -1,0 +1,9 @@
+probe: 837 requests, 2026-12-10T00:19:22.558000+00:00 .. 2026-12-10T00:33:18.568000+00:00
+probe: answers: caddy 395, cloudfront 442
+probe: read downtime 0.0s (0 outage(s))
+probe: backend change at 00:25:35.568Z: caddy -> cloudfront
+probe: backend change at 00:32:57.569Z: cloudfront -> caddy
+probe: write freeze at 00:21:27.220Z, target answering for good from 00:25:35.568Z
+probe: write window 248.3s (limit 300s): PASS
+probe: rollback at 00:31:33.955Z, legacy answering for good from 00:32:57.569Z (83.6s)
+probe: data-loss window (this client): 00:25:35.568Z .. 00:32:56.568Z, 441.0s of answers from the target
