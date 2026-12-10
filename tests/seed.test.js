@@ -119,6 +119,11 @@ test('parsePage reads the front-matter (quotes, colons, inline tags) and keeps t
   assert.ok(!p.content.includes('---'))
 })
 
+test('reservedPath matches Wiki.js 2.5 isReservedPath on the first segment only', () => {
+  for (const p of ['it/runbooks/x', 'en-us/x', 'EN/x', 'e/x', 'h', 'js/x', 'svg', 'login/x']) assert.ok(seed.reservedPath(p), p)
+  for (const p of ['it-ops/runbooks/x', 'hipaa/it/x', 'home', 'on-call/x', 'ops', 'logins/x', 'en-usa/x']) assert.ok(!seed.reservedPath(p), p)
+})
+
 test('parsePage rejects pages the wiki or the rules would not accept', () => {
   const cases = {
     'no front-matter': ['# just markdown\n', /no front-matter/],
@@ -126,6 +131,10 @@ test('parsePage rejects pages the wiki or the rules would not accept', () => {
     'missing banner': [PAGE.replace(seed.BANNER, 'REAL DATA'), /banner .* is missing/],
     'uppercase path': [PAGE.replace('hipaa/training/phishing', 'HIPAA/Phishing'), /path "HIPAA\/Phishing"/],
     'leading slash': [PAGE.replace('path: hipaa', 'path: /hipaa'), /path "\/hipaa/],
+    'locale first segment': [PAGE.replace('hipaa/training/phishing', 'it/runbooks/phishing'), /path "it\/runbooks\/phishing": Wiki.js reserves .* would 404/],
+    'xx-yy locale first segment': [PAGE.replace('hipaa/training/phishing', 'en-us/phishing'), /path "en-us\/phishing": Wiki.js reserves/],
+    'one-character first segment': [PAGE.replace('hipaa/training/phishing', 'e/phishing'), /path "e\/phishing": Wiki.js reserves/],
+    'reserved first segment': [PAGE.replace('hipaa/training/phishing', 'login/phishing'), /path "login\/phishing": Wiki.js reserves/],
     'uppercase tag': [PAGE.replace('[hipaa, training]', '[HIPAA]'), /tag "HIPAA"/],
     'no tags': [PAGE.replace('tags: [hipaa, training]', 'tags: []'), /tags is missing/],
     'no description': [PAGE.replace('description: Spotting phishing.\n', ''), /description is missing/],
