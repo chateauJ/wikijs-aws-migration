@@ -1,6 +1,6 @@
 ---
 title: Clinical App Login Failures
-path: it/runbooks/clinical-app-login-failures
+path: it-ops/runbooks/clinical-app-login-failures
 description: Triage for staff who cannot sign in to the clinical records application.
 tags: [it, runbook, identity]
 ---
@@ -16,7 +16,7 @@ tags: [it, runbook, identity]
 
 ## 2. One user
 1. Confirm the account is not locked: identity console → user → *Sign-in status*.
-2. If locked after failed attempts, unlock it and walk the user through a password reset ([Password Reset and MFA Re-enrollment](/it/runbooks/password-reset-mfa)).
+2. If locked after failed attempts, unlock it and walk the user through a password reset ([Password Reset and MFA Re-enrollment](/it-ops/runbooks/password-reset-mfa)).
 3. If the MFA prompt never arrives, check the device time is correct and re-enroll the authenticator.
 
 ## 3. Many users

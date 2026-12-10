@@ -1,6 +1,6 @@
 ---
 title: Password Reset and MFA Re-enrollment
-path: it/runbooks/password-reset-mfa
+path: it-ops/runbooks/password-reset-mfa
 description: Verifying identity before resetting a workforce password or re-enrolling multi-factor authentication.
 tags: [it, runbook, identity]
 ---

@@ -1,6 +1,6 @@
 ---
 title: Wiki Backup and Restore
-path: it/runbooks/wiki-backup-restore
+path: it-ops/runbooks/wiki-backup-restore
 description: How the knowledge base is backed up, and the steps to restore it into a new database.
 tags: [it, runbook, backup]
 ---
@@ -31,4 +31,4 @@ tags: [it, runbook, backup]
 5. Tell users the restore point, so they can redo edits made after it.
 
 ## Related
-- [Database Connection Exhaustion](/it/runbooks/database-connection-exhaustion)
+- [Database Connection Exhaustion](/it-ops/runbooks/database-connection-exhaustion)

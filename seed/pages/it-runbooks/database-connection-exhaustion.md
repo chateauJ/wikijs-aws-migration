@@ -1,6 +1,6 @@
 ---
 title: Database Connection Exhaustion
-path: it/runbooks/database-connection-exhaustion
+path: it-ops/runbooks/database-connection-exhaustion
 description: What to do when an application database runs out of connections.
 tags: [it, runbook, database]
 ---
@@ -37,4 +37,4 @@ Compare the total with the server's `max_connections`.
 - Add an alarm on connection count at 70%.
 
 ## Related
-- [Wiki Backup and Restore](/it/runbooks/wiki-backup-restore)
+- [Wiki Backup and Restore](/it-ops/runbooks/wiki-backup-restore)
