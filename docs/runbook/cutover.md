@@ -1,6 +1,6 @@
 # Runbook: cutover and rollback (Issue #10, ADR-002 mode A)
 
-**Status:** reviewed and approved by Jason on 2026-12-10; rehearsed once on 2026-12-09 (write window 248.3 s, read downtime 0 s, rollback 83.6 s; [results](../results.md)) · **Date:** 2026-12-09 · **Related:** [ADR-002](../adr/002-cutover.md), [DMS notes](../notes/dms-migration.md), [results](../results.md)
+**Status:** draft for Jason's review; rehearsed once on 2026-12-09 (write window 248.3 s, read downtime 0 s, rollback 83.6 s; [results](../results.md)) · **Date:** 2026-12-09 · **Related:** [ADR-002](../adr/002-cutover.md), [DMS notes](../notes/dms-migration.md), [results](../results.md)
 
 Moves `wiki.chaujason.dev` from the legacy host (Caddy, Elastic IP) to the target (CloudFront → ALB → Fargate → RDS), then back. Mode A is a hard flip: freeze writes on legacy, drain CDC, finish RDS, flip the Route 53 weights. Rollback flips the weights back. Writes made on the target after the cutover are lost on rollback.
 
