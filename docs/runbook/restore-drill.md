@@ -1,6 +1,6 @@
 # Runbook: weekly restore drill (Issue #22, ADR-001 Amendment 2)
 
-**Status:** draft for Jason's review · **Date:** 2026-12-10 · **Related:** [Amendment 2](../adr/001-amendment-2-restore-drill.md), [cutover runbook](cutover.md), [results](../results.md)
+**Status:** draft for Jason's review; drilled once on 2026-12-10 (database recovery 1031.6 s, service recovery 1312.0 s, recovery point 316.8 s, PASS; [results](../results.md)) · **Date:** 2026-12-10 · **Related:** [Amendment 2](../adr/001-amendment-2-restore-drill.md), [cutover runbook](cutover.md), [results](../results.md)
 
 Proves that the target database can be restored from a backup, and measures how long that takes and how much data it loses. One on-demand AWS Backup job copies the target RDS instance into the foundation vault. A canary page is written after it. Then Terraform replaces the instance with one restored from the recovery point: this is the "incident". The drill passes when the seed pages are back and the canary is gone.
 
@@ -37,15 +37,20 @@ Skip this if the cutover rehearsal has just finished: `make cutover` already ran
 | # | Step | Command | Expect |
 |---|---|---|---|
 | 1 | **Pre-check: DMS task stopped** | `make migrate-status` | Task `stopped`. Replacing RDS mid-CDC would break DMS. `backup-now` and `restore-drill` also check this and refuse if the task is running |
-| 2 | Backup | `make backup-now` | Starts one job into the `wikijs` vault with `DeleteAfterDays = 1`, and waits for `COMPLETED` (a few minutes). Prints the **recovery point ARN** and its **creation time**, and logs both |
+| 2 | Backup | `make backup-now` | Starts one job into the `wikijs` vault with `DeleteAfterDays = 1`, and waits for `COMPLETED` (4 min 13 s on 2026-12-10). Prints the **recovery point ARN** and its **creation time**, and logs both |
 | 3 | Canary | `make drill-canary` | Writes page `canary-after-backup` on the target through the Wiki.js API (refused before a backup), then reads it back and logs `canary_saved` |
 | 4 | "Incident", **T0** | `make restore-drill BACKUP_ARN=<recovery point ARN>` | Checks first: DMS stopped; the ARN is a `COMPLETED` recovery point of this DB in the vault; a canary was saved after it; the plan replaces `aws_db_instance.main`. Shows the plan and asks. Then it stamps T0 and applies with `-var restore_snapshot_identifier=<ARN>` |
-| 5 | **T1** | (same command) | T1 is logged when RDS reports the restored instance `available`. The apply takes about 15–25 minutes (destroy, then restore) |
+| 5 | **T1** | (same command) | T1 is logged when RDS reports the restored instance `available`. The apply takes about 20 minutes: on 2026-12-10, destroy 8 min 2 s, restore 10 min 54 s, and T1 came 1031.6 s after T0 |
 | 6 | **T2** | (same command) | Forces a new ECS deployment. T2 is logged once only the new tasks serve, every ALB target is healthy, and `/on-call/post-incident-review` answers 200 from CloudFront. Prints the three measures |
 | 7 | Verify | `make drill-verify` | Every seed page is present once and `canary-after-backup` is **absent**. Writes the JSON and prints PASS |
 | 8 | Teardown | `make down` | Destroys the restored instance (`skip_final_snapshot = true`), and everything else per session |
 
 Never put `restore_snapshot_identifier` in a tfvars file: the restore must be a deliberate, one-off action. `snapshot_identifier` is optional and computed, so a later plain `terraform apply` of the data layer (with the variable unset) plans no change and leaves the restored database alone.
+
+## Verified in the first drill (2026-12-10)
+- An AWS Backup recovery point restores through `snapshot_identifier` given its ARN (`arn:aws:rds:…:snapshot:awsbackup:job-…`), and the restore works with `manage_master_user_password` on: Wiki.js logged in to the restored database with the unchanged app secret. Amendment 2 listed both as "to verify".
+- The plan replaces three things: the DB (destroy, then create), the `db-bootstrap` task definition and its execution role's policy (both reference the replaced DB's address and master secret). After the restore, a plain plan of the data layer shows no changes.
+- `backup-now` refused while CDC ran, and started no job.
 
 ## If something fails
 | Where | What you see | Do |
