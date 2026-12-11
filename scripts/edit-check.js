@@ -26,8 +26,8 @@ function backend (headers = {}) {
 // (NoUserAgent_HEADER: 403 from CloudFront), and Node sends none, so every request names this tool.
 const USER_AGENT = 'wikijs-aws-migration-edit-check'
 
-function withUserAgent (transport) {
-  return (method, pathname, opts = {}) => transport(method, pathname, { ...opts, headers: { 'user-agent': USER_AGENT, ...(opts.headers || {}) } })
+function withUserAgent (transport, agent = USER_AGENT) {
+  return (method, pathname, opts = {}) => transport(method, pathname, { ...opts, headers: { 'user-agent': agent, ...(opts.headers || {}) } })
 }
 
 // A transport that records which backend answered each request, and refuses a wrong one.
@@ -82,4 +82,4 @@ if (require.main === module) {
     .catch((err) => { console.error(`edit-check: ${err.message}`); process.exit(1) })
 }
 
-module.exports = { run, backend }
+module.exports = { run, backend, withUserAgent, watched }

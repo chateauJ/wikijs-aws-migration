@@ -33,6 +33,11 @@ output "backup_vault_name" {
   value = aws_backup_vault.main.name
 }
 
+output "backup_role_arn" {
+  description = "Role the restore drill's on-demand backup job runs as (`make backup-now`, #22)."
+  value       = aws_iam_role.backup.arn
+}
+
 output "github_plan_role_arn" {
   description = "Set as the AWS_PLAN_ROLE_ARN repository variable for the PR workflow."
   value       = aws_iam_role.github_plan.arn

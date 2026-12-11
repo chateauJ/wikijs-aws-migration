@@ -86,3 +86,40 @@ if pages:
     print("\n".join(["/"] + sorted(set(pages)) + ["/" + f for f in files]))
 PY
 }
+
+# utc <ISO time>: the same instant as `now` prints it (UTC, milliseconds, Z), e.g. for the
+# AWS CLI's local-offset timestamps; prints nothing for an empty argument.
+utc() {
+  python3 -c '
+import sys
+from datetime import datetime, timezone
+if sys.argv[1]:
+    print(datetime.fromisoformat(sys.argv[1]).astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+' "$1"
+}
+
+# ipv4 <host>: one IPv4 address of <host>, for clients that pin where they connect
+# (seed/load.js WIKI_CONNECT_IP) while keeping the site's name for TLS and Host.
+ipv4() {
+  python3 -c 'import socket, sys; print(socket.getaddrinfo(sys.argv[1], 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0])' "$1"
+}
+
+# last_event <log> <event>: the last line of a `stamp` log with that event, or nothing.
+last_event() {
+  awk -v e="$2" '$2 == e {l = $0} END {if (l != "") print l}' "$1" 2>/dev/null || true
+}
+
+# require_dms_stopped <who>: fails unless no CDC can run: the dms layer ($DMS_DIR) is not up, or
+# its task is stopped, failed or was never started (ready). The restore drill (#22) replaces RDS,
+# which would break a running task (ADR-001 Amendment 2, step 1). Uses TF, AWS, REGION, DMS_DIR.
+require_dms_stopped() {
+  local task status
+  task=$("$TF" -chdir="$DMS_DIR" output -raw replication_task_arn 2>/dev/null) ||
+    { echo "$1: the dms layer is not up, so no CDC runs"; return 0; }
+  status=$("$AWS" dms describe-replication-tasks --region "$REGION" \
+    --filters "Name=replication-task-arn,Values=$task" --query 'ReplicationTasks[0].Status' --output text)
+  case "$status" in
+    stopped|failed|ready) echo "$1: the DMS task is $status, so no CDC runs" ;;
+    *) echo "$1: the DMS task is $status: end CDC first (make migrate-stop, or make cutover)" >&2; return 1 ;;
+  esac
+}

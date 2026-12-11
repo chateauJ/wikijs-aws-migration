@@ -15,6 +15,11 @@ output "db_instance_id" {
   value = aws_db_instance.main.identifier
 }
 
+output "db_instance_arn" {
+  description = "What `make backup-now` backs up (restore drill, #22)."
+  value       = aws_db_instance.main.arn
+}
+
 output "master_secret_arn" {
   description = "RDS-managed master secret (DMS target endpoint, #9)."
   value       = aws_db_instance.main.master_user_secret[0].secret_arn
