@@ -176,3 +176,40 @@ Open decisions (Jason's to make):
   - CKV_AWS_300
 Resume/LinkedIn material earned: Migrated a self-hosted Wiki.js PostgreSQL 16 database to Amazon RDS with AWS DMS (full load plus change data capture), all defined in Terraform with no NAT gateway. The full load moved 30 tables in 19.31 s; row counts, per-row checksums and DMS row-level validation (30/30) all matched; CDC lag from a source edit to the target was 1.06 s. Traced a silent full-load stall through DMS debug logs to a Terraform provider default (a 0 KB CSV file cap). Resolved DMS validator false mismatches on boolean columns. Built an idempotent seed loader that fills the source wiki with 25 synthetic pages and an asset through Wiki.js's GraphQL API. [MEASURE: cutover downtime (#10)]
 Spend so far (AWS/API, if known): unknown (not measured). Legacy was up from about 10:30 PST, and target with DMS from about 11:00 PST, until 14:15 PST: roughly 3.5 hours. ADR-001 estimates about $0.23–0.26/hr for the full stack. Nothing per-session is running; only the persistent foundation is up.
+
+## HANDOFF — 2026-12-10 · Week 1 · wikijs-aws-migration
+Done: Issue #10 (cutover + rollback, measurement, load tests) in PR #33, and the seed bug from #4 as Issue #31 in PR #32. Both merged into main with CI green. #10 and #31 are closed.
+- **Decisions (Jason, 2026-12-09):**
+  - Flip the weights with one Route 53 change batch; both weighted records ignore weight changes in Terraform.
+  - Freeze legacy writes by making the database read-only and ending Wiki.js's sessions.
+  - Headline downtime is the write window; read downtime is reported separately.
+  - Mode C is deferred.
+- **Built (PR #33):**
+  - `make cutover`: gates → freeze → CDC drain → `migrate-stop` → every seed path checked through CloudFront → flip. Each step is stamped in `timeline.log`; `FROM=<step>` resumes.
+  - `make rollback`: flips back first, then unfreezes, and logs the data-loss window.
+  - `make probe` / `probe-summary`: one GET a second, logging which backend answered.
+  - `make site-check`, `make edit-check` (scripted admin test edit), `make loadtest` (k6 2.4.0, pinned by digest).
+  - Runbook: `docs/runbook/cutover.md`. Results: `docs/results.md`. Evidence: `loadtest/results/2026-12-09/`.
+- **Rehearsal 2026-12-09:** legacy-up 15:37 PST to the end of `make down` 16:57 PST. Legacy used production certificates; the target ran 2 tasks.
+  - Write window 248.3 s, PASS against the 300 s limit.
+  - Read downtime 0 s: 837 probe requests, all 200.
+  - Data lost on cutover: 0.
+  - Rollback RTO 83.6 s. The data-loss window was 533.6 s server-side and 441.0 s as the probe saw it. The test edit made on the target was absent on legacy afterwards, and a new save on legacy worked.
+  - k6 at 3 req/s for 2 min, legacy → target: p95 78.8 → 86.7 ms, median 66.2 → 71.4 ms, p99 204.6 → 138.4 ms, 0 errors.
+- **Found live, each fixed with a test:**
+  - Caddy 2.11 sends `Via: 1.1 Caddy` and no `Server` header.
+  - The WAF Common rule set returns 403 to requests with no User-Agent.
+  - Wiki.js reads a first path segment like `it/` as a locale, so the 6 IT runbooks gave a 404. PR #32 moved them to `it-ops/runbooks/`, and the loader now refuses such paths. The rehearsal ran with an `/en/` workaround, removed in #33.
+  - During the freeze, Wiki.js logins hang while reads work and saves fail at once. This is documented in the runbook.
+- **Teardown:** `make down` destroyed 6 stacks; foundation is untouched. Checked afterwards: no CloudFront distribution, DMS, RDS, EC2, VPC endpoints, EIPs, ECS clusters or wiki records remain. Nothing per-session is running.
+Next step: Start Issue #22 (weekly restore drill), the last open issue. Per the backlog it runs on a Wednesday, after the cutover rehearsal.
+Open decisions (Jason's to make):
+- Review and approve `docs/runbook/cutover.md`. This is part of #10's done-when, which the merge closed without it.
+- Whether CI should run shellcheck. `scripts/edge-check.sh:35` still has SC2337 (a `grep -q` in a pipe under `pipefail`).
+- Delete the merged remote branches `feat/10-cutover` and `fix/seed-locale-paths` (the repo doesn't delete branches on merge), and the local branch `live/9-with-4`, which still exists.
+- Carried over from the 2026-12-09 entry, unchanged this session:
+  - DMS stream buffer size
+  - the boolean validation rules approach
+  - the eight carried items listed there
+Resume/LinkedIn material earned: Ran a rehearsed cutover of a self-hosted Wiki.js (EC2, docker-compose) to ECS Fargate + RDS PostgreSQL behind CloudFront + WAF, using Route 53 weighted records, a read-only write freeze on the source and an AWS DMS CDC drain. The write window was 248.3 s against a 5-minute target, with zero read downtime (837 of 837 probe requests answered) and no data lost on cutover. A scripted rollback restored the source in 83.6 s and logged its data-loss window. k6 before and after: p95 78.8 ms on the source and 86.7 ms on the target, 0 errors. Built the cutover as resumable `make` steps with stamped timelines and a per-second backend probe, all covered by tests with fake AWS and Terraform binaries. [MEASURE: per-session $/hr and target monthly run cost]
+Spend so far (AWS/API, if known): unknown (Cost Explorer not checked; the cost rows in `docs/results.md` are still `[MEASURE]`). The full stack was up about 1 h 20 min for the rehearsal; ADR-001 estimates $0.23–0.26/hr. Only the persistent foundation is up now.
