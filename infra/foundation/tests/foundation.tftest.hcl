@@ -187,6 +187,28 @@ run "dms_roles" {
   }
 }
 
+run "backup_role" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_role.backup.name == "wikijs-backup"
+    error_message = "The restore drill's backup role name changed."
+  }
+
+  assert {
+    condition = toset([for a in aws_iam_role_policy_attachment.backup : a.policy_arn]) == toset([
+      "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
+      "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores",
+    ])
+    error_message = "The backup role must carry exactly AWS Backup's backup and restores policies."
+  }
+
+  assert {
+    condition     = aws_backup_vault.main.name == "wikijs"
+    error_message = "backup-now and restore-drill expect the vault named wikijs."
+  }
+}
+
 run "github_plan_role" {
   command = plan
 

@@ -47,13 +47,15 @@ TF_STACKS = $(BOOTSTRAP) $(FOUNDATION) $(patsubst %/,%,$(sort $(dir $(wildcard i
         db-bootstrap edge-check \
         fmt validate test cost legacy-up target-up seed seed-local-up seed-local-down mirror-image \
         migrate-start migrate-status migrate-stop verify-data cdc-lag \
-        cutover rollback dns-weights probe probe-summary site-check loadtest edit-check
+        cutover rollback dns-weights probe probe-summary site-check loadtest edit-check \
+        backup-now drill-canary restore-drill drill-verify
 
 help:
 	@echo "Persistent:  bootstrap foundation-plan foundation-up"
 	@echo "Per session: legacy-up target-up edge-check down"
 	@echo "Data:        seed seed-local-up seed-local-down mirror-image migrate-start migrate-status migrate-stop verify-data cdc-lag"
 	@echo "Cutover:     probe loadtest cutover site-check edit-check probe-summary rollback dns-weights (docs/runbook/cutover.md)"
+	@echo "Drill:       backup-now drill-canary restore-drill BACKUP_ARN=... drill-verify (docs/runbook/restore-drill.md)"
 	@echo "Checks:      fmt validate test cost"
 
 ## --- Persistent stacks -------------------------------------------------------
@@ -317,6 +319,7 @@ test:
 	./tests/migrate_sql_test.sh
 	./tests/migrate_scripts_test.sh
 	./tests/cutover_scripts_test.sh
+	./tests/restore_drill_test.sh
 	./tests/seed_script_test.sh
 	./tests/seed_local_test.sh
 
@@ -355,3 +358,24 @@ probe-summary: ; @./scripts/probe.sh summary $(RESULTS)/probe.log $(RESULTS)/tim
 site-check:    ; @EXPECT=$(EXPECT) SITE_HOST=wiki.$(DOMAIN) ./scripts/site-check.sh
 edit-check:    ; @MODE=$(MODE) EXPECT=$(EXPECT) RESULTS=$(RESULTS) SITE_HOST=wiki.$(DOMAIN) TF="$(TF)" AWS="$(AWS)" LEGACY=$(LEGACY) ./scripts/edit-check.sh
 loadtest:      ; @LABEL=$(LABEL) RESULTS=$(RESULTS) SITE_HOST=wiki.$(DOMAIN) RATE=$(RATE) DURATION=$(DURATION) ./scripts/loadtest.sh
+
+## --- Weekly restore drill (#22, ADR-001 Amendment 2) ------------------------------------------
+# Steps, checks and cleanup: docs/runbook/restore-drill.md. Each step is stamped into DRILL_LOG
+# (next to the day's cutover evidence); drill-verify writes the result to DRILL_JSON.
+#   backup-now     on-demand AWS Backup job, target RDS -> foundation vault (deleted after 1 day);
+#                  waits, prints the recovery point ARN and creation time. Needs DMS stopped
+#   drill-canary   writes the page canary-after-backup on the target (the data the incident loses)
+#   restore-drill  BACKUP_ARN=<recovery point ARN>: T0, Terraform replaces the DB from it
+#                  (-var restore_snapshot_identifier), T1, forced ECS deployment, T2.
+#                  Asks first; AUTO_APPROVE=1 doesn't
+#   drill-verify   seed pages present and the canary absent, then writes DRILL_JSON
+DRILL_LOG  ?= $(RESULTS)/restore-drill.log
+DRILL_JSON ?= docs/results/restore-drill-$(shell date +%Y-%m-%d).json
+DRILL_ENV   = TF="$(TF)" AWS="$(AWS)" REGION=$(REGION) FOUNDATION=$(FOUNDATION) DATA=$(DATA) \
+              COMPUTE=$(COMPUTE) EDGE=$(EDGE) DMS_DIR=$(DMS_STACK) LEGACY=$(LEGACY) \
+              SITE_HOST=wiki.$(DOMAIN) DRILL_LOG=$(DRILL_LOG)
+
+backup-now:    ; @$(DRILL_ENV) ./scripts/backup-now.sh
+drill-canary:  ; @$(DRILL_ENV) ./scripts/drill-wiki.sh canary
+restore-drill: ; @$(DRILL_ENV) BACKUP_ARN="$(BACKUP_ARN)" AUTO_APPROVE=$(AUTO_APPROVE) ./scripts/restore-drill.sh
+drill-verify:  ; @$(DRILL_ENV) DRILL_JSON=$(DRILL_JSON) ./scripts/drill-verify.sh

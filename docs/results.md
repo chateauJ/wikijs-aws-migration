@@ -41,6 +41,22 @@ Measured numbers for the Wiki.js replatform. `[MEASURE: …]` marks a value not 
 
 The target adds a hop (CloudFront → ALB → Fargate), and pages aren't cached at the edge by design, so its median is about 5 ms higher; its tail (p99) is lower. Both runs are light and from one client: this compares the two paths, it isn't a capacity test.
 
+## Restore drill (ADR-001 Amendment 2, #22)
+How each value is measured: [restore drill runbook](runbook/restore-drill.md). Each drill's result is `docs/results/restore-drill-<date>.json`; its step log is `loadtest/results/<date>/restore-drill.log`.
+
+**Drill 2026-12-10** (UTC times on 2026-12-11). A standalone session: legacy with staging certificates, target with 2 Fargate tasks, a DMS full load (20.09 s, `verify-data` equal on 30 tables and 328 rows), then `migrate-stop`. No DNS flip: the canary, the T2 check and the verify step went to the target through CloudFront. Result: [`restore-drill-2026-12-10.json`](results/restore-drill-2026-12-10.json), **PASS**.
+
+| Measure | Value | Source |
+|---|---|---|
+| Database recovery time (T0 restore apply starts → T1 restored instance available) | **1031.6 s** (17 min 12 s): T0 02:00:28.096, T1 02:17:39.721. Terraform destroyed the old instance in 8 min 2 s and restored the new one in 10 min 54 s; RDS reported it available about 1 min 45 s before Terraform's follow-up changes finished | `restore-drill-2026-12-10.json`: `db_recovery_s`; the apply log |
+| Service recovery time (T0 → T2 new tasks alone serving, targets healthy, seed page 200 through CloudFront) | **1312.0 s** (21 min 52 s): T2 02:22:20.118. T1 → forced deployment 111.5 s (the end of the apply), deployment → T2 168.9 s | same: `service_recovery_s`; `restore-drill.log` |
+| Recovery point (recovery point created → T0) | **316.8 s**: created 01:55:11.310 | same: `recovery_point_s` |
+| Canary written after the backup, absent after the restore; every seed page present | **Yes**: `canary-after-backup` saved through CloudFront at 01:59:47.291 and listed before the restore (26 pages); after it, absent, with all 25 seed pages present once (25 pages) | same: `canary`, `seed_pages`, `pass` |
+| Backup job (start → COMPLETED) | 253.2 s, `DeleteAfterDays = 1` (expires 2026-12-12 01:55 UTC) | `restore-drill.log`: `backup_started` → `backup_completed` |
+| A plain data-layer plan after the restore (no `-var`) | No changes: the restored DB is left alone | `terraform plan -detailed-exitcode` exit 0 |
+
+The data-loss window here is the drill's own: the backup was taken on demand five minutes before the "incident". It measures the restore mechanism, not a production recovery point (Amendment 2, scope note).
+
 ## Migration
 | Measure | Value | Source |
 |---|---|---|

@@ -370,5 +370,5 @@ if (require.main === module) {
 
 module.exports = {
   BANNER, LOCALE, MAX_CONTENT_BYTES, reservedPath, parsePage, loadSeed, pinnedLookup, nodeTransport, gql, check,
-  siteState, authenticate, seedPages, seedAssets, multipart, pathCheck, main, LIST_PAGES, GET_PAGE, UPDATE_PAGE
+  siteState, authenticate, seedPages, seedAssets, multipart, pathCheck, main, LIST_PAGES, GET_PAGE, CREATE_PAGE, UPDATE_PAGE
 }
