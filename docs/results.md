@@ -2,6 +2,8 @@
 
 Measured numbers for the Wiki.js replatform. `[MEASURE: …]` marks a value not yet measured. How each value is measured: [cutover runbook](runbook/cutover.md). Each rehearsal's raw evidence is in `loadtest/results/<date>/`: `timeline.log`, `probe.log`, `probe-summary.txt`, `k6-legacy.json` and `k6-target.json`.
 
+**Status:** reviewed and approved by Jason on 2026-12-10.
+
 **Rehearsal 2026-12-09** (UTC times on 2026-12-10). Legacy with Let's Encrypt production certificates; target with 2 Fargate tasks; one full mode A cutover, then a rollback. Client: one laptop on a residential connection in California, resolving through its normal resolver.
 
 ## Cutover (ADR-002 mode A)
