@@ -216,3 +216,42 @@ Spend so far (AWS/API, if known): unknown (Cost Explorer not checked; the cost r
 
 ## DECISIONS — 2026-12-10 · Week 1 · wikijs-aws-migration
 Decided (Jason): `docs/runbook/cutover.md` and `docs/results.md` have been read and approved. This completes #10's done-when (the runbook review) and settles the first open decision in the 2026-12-10 handoff. Both files now say so in their status line.
+
+## HANDOFF — 2026-12-10 · Week 1 · wikijs-aws-migration
+Done: Issue #22 (weekly restore drill) in PR #34, merged into main with CI green (static and plan; the foundation plan comment read "No changes"). #22 is closed, and no issues are left open.
+- **Approval record (#10):** at Jason's request I first reverted f306803, the commit recording his approval of `docs/runbook/cutover.md` and `docs/results.md` (6f0937d). Jason then confirmed the approval is correct, so 463b3e8 restored it. The net result: the approval and the DECISIONS entry above stand.
+- **Built (PR #34):**
+  - Foundation role `wikijs-backup` (AWS Backup's backup and restores policies) and its `backup_role_arn` output. Applied to the live foundation: 3 added, no other drift. The account's service-linked `AWSServiceRoleForBackup` can't be passed to a job.
+  - Data-layer output `db_instance_arn`.
+  - `make backup-now`: an on-demand job into the `wikijs` vault with `DeleteAfterDays = 1`, polled to COMPLETED. It refuses while the DMS task runs.
+  - `make drill-canary`: writes `canary-after-backup` through the Wiki.js API.
+  - `make restore-drill BACKUP_ARN=…`: checks DMS is stopped, the recovery point is COMPLETED and of this DB, a canary followed it, and the plan replaces `aws_db_instance.main`. Then T0, the apply with `-var restore_snapshot_identifier`, T1, a forced ECS deployment, T2.
+  - `make drill-verify`: writes `docs/results/restore-drill-<date>.json`.
+  - The canary, T2 and verify steps all go through CloudFront with `wiki.chaujason.dev` as the name, whatever DNS answers.
+  - Runbook: `docs/runbook/restore-drill.md`. Tests: `tests/restore_drill_test.sh` (17 checks), `tests/drill_wiki.test.js` (6), and a foundation `backup_role` run.
+- **Drill 2026-12-10** (UTC 2026-12-11): legacy-up 17:02 PST to the end of `make down` 18:43 PST. A standalone session with staging certificates and 2 tasks: DMS full load 20.09 s, `verify-data` equal (30 tables, 328 rows), `migrate-stop`, then the drill. Result: PASS.
+  - Backup job: 253.2 s.
+  - Database recovery (T0 → T1): 1031.6 s. Terraform destroyed the old instance in 8 min 2 s and restored the new one in 10 min 54 s.
+  - Service recovery (T0 → T2): 1312.0 s.
+  - Recovery point: 316.8 s.
+  - Canary listed before the restore (26 pages); absent after it, with all 25 seed pages present.
+- **Verified live:**
+  - An AWS Backup recovery point ARN restores through `snapshot_identifier` with `manage_master_user_password` on. Amendment 2 listed both as "to verify".
+  - A plain data-layer plan after the restore shows no changes.
+  - `backup-now` refused while CDC ran and started no job.
+- **Teardown:** `make down` destroyed 6 stacks; foundation is untouched. Checked afterwards: no RDS instance, DMS, EC2, VPC endpoints, EIPs, ECS clusters or wiki records remain. The two CloudFront distributions in the account are cloudcart's.
+  - The restored instance's automated snapshot `rds:wikijs-2026-12-11-02-13` was still listed when `make down` ended, and was gone by 18:49:56 PST. RDS deletes automated backups asynchronously.
+  - The vault holds the drill's recovery point until its lifecycle deletes it at 2026-12-12 01:55 UTC.
+- **Decided (Jason):** `docs/runbook/restore-drill.md` and `docs/results/restore-drill-2026-12-10.json` are reviewed and look good. Merge PR #34.
+Next step: After 2026-12-12 01:55 UTC, confirm the `wikijs` vault is empty, the last part of #22's done-when (`aws backup describe-backup-vault --backup-vault-name wikijs --region us-west-2 --query NumberOfRecoveryPoints` → 0). While there, fill the `[MEASURE]` cost rows in `docs/results.md` from Cost Explorer for the 2026-12-09 rehearsal and this drill.
+Open decisions (Jason's to make):
+- `docs/runbook/restore-drill.md` still says "draft for Jason's review" in its status line. Mark it approved, as `cutover.md` is?
+- Amendment 2 still lists the ARN restore with `manage_master_user_password` as "⚠️ To verify". The verification is recorded only in the runbook and results; should the ADR be updated?
+- Carried over from the earlier 2026-12-10 entry:
+  - whether CI should run shellcheck (`scripts/edge-check.sh:35` SC2337)
+  - deleting the merged remote branches `feat/10-cutover`, `fix/seed-locale-paths` and now `feat/22-restore-drill`, and the local branch `live/9-with-4`
+  - DMS stream buffer size
+  - the boolean validation rules approach
+  - the eight items carried from 2026-12-09
+Resume/LinkedIn material earned: Codified and ran a HIPAA-style restore drill for RDS PostgreSQL behind ECS Fargate. An on-demand AWS Backup recovery point (expiring after a day) was restored through Terraform's `snapshot_identifier` (destroy-before-create, same endpoint), followed by a forced ECS redeploy. Measured: database recovery 1031.6 s, service recovery 1312.0 s, recovery point 316.8 s. The data loss was proven, not assumed: a canary page written after the backup was gone after the restore, while all 25 seed pages survived. Guard rails refuse the destructive step unless replication is stopped, the recovery point is complete and belongs to this database, a canary followed it, and the plan replaces the database. Every step is covered by tests with fake AWS and Terraform binaries. [MEASURE: drill session cost]
+Spend so far (AWS/API, if known): unknown (Cost Explorer not checked). This session's full stack was up about 1 h 40 min (17:02 to 18:43 PST); ADR-001 estimates $0.23–0.26/hr, and Amendment 2 estimates under $1 per drill. Still in AWS: the persistent foundation (now with the `wikijs-backup` role) and the drill's recovery point, which expires 2026-12-12 01:55 UTC.
