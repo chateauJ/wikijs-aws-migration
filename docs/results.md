@@ -39,6 +39,16 @@ Measured numbers for the Wiki.js replatform. `[MEASURE: …]` marks a value not 
 
 The target adds a hop (CloudFront → ALB → Fargate), and pages aren't cached at the edge by design, so its median is about 5 ms higher; its tail (p99) is lower. Both runs are light and from one client: this compares the two paths, it isn't a capacity test.
 
+## Restore drill (ADR-001 Amendment 2, #22)
+How each value is measured: [restore drill runbook](runbook/restore-drill.md). Each drill's result is `docs/results/restore-drill-<date>.json`; its step log is `loadtest/results/<date>/restore-drill.log`.
+
+| Measure | Value | Source |
+|---|---|---|
+| Database recovery time (T0 restore apply starts → T1 restored instance available) | [MEASURE: drill DB recovery time] | `restore-drill-<date>.json`: `db_recovery_s` |
+| Service recovery time (T0 → T2 new tasks alone serving, targets healthy, seed page 200 through CloudFront) | [MEASURE: drill service recovery time] | same: `service_recovery_s` |
+| Recovery point (recovery point created → T0) | [MEASURE: drill recovery point] | same: `recovery_point_s` |
+| Canary written after the backup, absent after the restore; every seed page present | [MEASURE: drill canary and seed result] | same: `canary`, `seed_pages`, `pass` |
+
 ## Migration
 | Measure | Value | Source |
 |---|---|---|
